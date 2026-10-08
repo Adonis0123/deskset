@@ -47,7 +47,9 @@ Breaking any of these is a bug, even if tests pass.
 
 - Apply only adds what is missing. It never closes an app, never moves or resizes an existing window, never removes or creates a Desktop. Only a window Apply itself just opened may be filled to the screen, and only on a Desktop with exactly one Placement.
 - A Misplaced Window is reported and left where it is.
-- Desktops are switched only with Ctrl+←/→ (`DeskDriver.step`): left to Desktop 1, then right, checked by `currentSpaceId`, capped at desktops+1 steps per direction. At the end every Display Apply touched goes back to the Desktop it started on, also after errors.
+- A Placement whose app has windows that all serve other Placements is `needs-new-window`: reported, never opened (`open` would only bring the app forward), not a failure.
+- One Apply at a time across processes (lock file in the cache directory; `apply-running`).
+- Desktops are switched only with Ctrl+←/→ (`DeskDriver.step`): left to Desktop 1, then right, checked by `currentSpaceId`, capped at desktops+1 steps per direction (2×(desktops+1) when a full-screen Space is involved). Before each Placement Apply checks the Display is still on the target Desktop. At the end every Display Apply touched goes back to the Desktop it started on, also after errors.
 - `core/` depends on `DeskDriver`, `HammerspoonProbe`, `InstallProbe` and `CommandRunner` only; macOS calls live in `src/macos`.
 
 **System settings**

@@ -82,6 +82,8 @@ export function statusChip(r: LogicPlacement, display?: string): Msg & { level: 
       return { key: 'st.displayMissing', vars: {}, level: 'muted', tip: 'stTip.displayMissing' }
     case 'desktop-missing':
       return { key: 'st.desktopMissing', vars: {}, level: 'warn', tip: 'stTip.desktopMissing' }
+    case 'needs-new-window':
+      return { key: 'st.needsNewWindow', vars: {}, level: 'warn', tip: 'stTip.needsNewWindow' }
     case 'opened':
       return { key: 'st.opened', vars: {}, level: 'ok', tip: 'stTip.opened' }
     case 'timeout':
@@ -115,8 +117,9 @@ export function tally(
 }
 
 /**
- * The summary line as parts in a fixed order, problems first. `sum.allOk` alone when every Placement is in place
- * (`ok` or just `opened`); empty when the Layout places nothing.
+ * The summary line as parts in a fixed order, problems first. `sum.allOk` alone when every Placement is `ok`; after
+ * an Apply that opened windows the parts are listed, so the line says how many it opened. Empty when the Layout
+ * places nothing.
  */
 export function summaryParts(counts: Record<string, number>): Msg[] {
   const order: [string, string][] = [
@@ -124,19 +127,16 @@ export function summaryParts(counts: Record<string, number>): Msg[] {
     ['timeout', 'sum.timeout'],
     ['open', 'sum.open'],
     ['misplaced', 'sum.misplaced'],
+    ['needs-new-window', 'sum.needsNewWindow'],
     ['desktop-missing', 'sum.desktopMissing'],
     ['display-missing', 'sum.displayMissing'],
     ['opened', 'sum.opened'],
     ['ok', 'sum.ok'],
   ]
   let total = 0
-  let good = 0
-  for (const k of Object.keys(counts)) {
-    total += counts[k] || 0
-    if (k === 'ok' || k === 'opened') good += counts[k] || 0
-  }
+  for (const k of Object.keys(counts)) total += counts[k] || 0
   if (total === 0) return []
-  if (good === total && !counts.opened) return [{ key: 'sum.allOk', vars: { n: total } }]
+  if (counts.ok === total) return [{ key: 'sum.allOk', vars: { n: total } }]
   const out: Msg[] = []
   for (const [status, key] of order) if (counts[status]) out.push({ key, vars: { n: counts[status] } })
   return out
@@ -149,11 +149,6 @@ export function sortFindings<F extends { level: string }>(findings: F[]): F[] {
     .map((f, i) => ({ f, i }))
     .sort((a, b) => rank(a.f.level) - rank(b.f.level) || a.i - b.i)
     .map((x) => x.f)
-}
-
-/** True when `deskset doctor --fix` has something to change, so the page offers "Fix settings". */
-export function canFix(findings: { level: string; fixable?: boolean }[] | undefined | null): boolean {
-  return Boolean(findings?.some((f) => f.fixable === true && f.level !== 'ok'))
 }
 
 /**
@@ -323,13 +318,25 @@ export function autoRefresh(s: {
 
 /**
  * True when the server renders another page build than the one on screen, so the page should reload itself; never
- * while an action runs or a dialog is open, so nothing the viewer is doing is lost.
+ * while an action runs, a dialog is open or an Apply result is still shown (`appliedAt` less than `keepAppliedMs`
+ * ago), so nothing the viewer is doing or reading is lost.
  */
 export function shouldReload(s: {
   pageBuild: string
   serverBuild?: string
   busy: unknown
   dialogOpen: boolean
+  appliedAt: number | null
+  now: number
+  keepAppliedMs: number
 }): boolean {
-  return Boolean(s.pageBuild && s.serverBuild && s.serverBuild !== s.pageBuild && !s.busy && !s.dialogOpen)
+  const showingApply = s.appliedAt !== null && s.now - s.appliedAt < s.keepAppliedMs
+  return Boolean(
+    s.pageBuild &&
+      s.serverBuild &&
+      s.serverBuild !== s.pageBuild &&
+      !s.busy &&
+      !s.dialogOpen &&
+      !showingApply,
+  )
 }

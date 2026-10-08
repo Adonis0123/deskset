@@ -1,5 +1,5 @@
 // Doctor: everything deskset needs, as Findings (spec §5). Reads only; `--fix` lives in the CLI and runtime.
-import { type LayoutRead, layoutErrorMessage } from './layout.ts'
+import { type LayoutRead, layoutProblems } from './layout.ts'
 import { DOCK_SETTINGS, type DockSetting, fixCommand } from './settings.ts'
 import type {
   DeskState,
@@ -9,8 +9,6 @@ import type {
   InstallProbe,
   InstallState,
 } from './types.ts'
-
-export type { HammerspoonProbe, InstallProbe, InstallState }
 
 export interface DoctorInput {
   layout: LayoutRead
@@ -28,7 +26,7 @@ export interface DoctorReport {
 
 export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const findings: Finding[] = []
-  const hsReady = await checkHammerspoon(input.hammerspoon, findings)
+  await checkHammerspoon(input.hammerspoon, findings)
 
   const { layout } = input
   if (layout.status === 'missing')
@@ -42,12 +40,13 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     findings.push({
       level: 'fail',
       id: 'layout',
-      message: layoutErrorMessage(layout.path, layout.errors),
+      message: layoutProblems(layout.path, layout.errors),
       fix: 'fix the fields listed, or run `deskset snapshot` to rewrite the file',
     })
   else findings.push({ level: 'ok', id: 'layout', message: `layout ${layout.path} is valid` })
 
-  if (layout.status === 'ok' && hsReady) {
+  // The Displays are read natively, so they are checked even when Hammerspoon is not ready.
+  if (layout.status === 'ok') {
     let state: DeskState | undefined
     try {
       state = await input.readState()
@@ -55,8 +54,8 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
       findings.push({
         level: 'warn',
         id: 'displays',
-        message: `could not read the Displays: ${err instanceof Error ? err.message : String(err)}`,
-        fix: 'reload the Hammerspoon config, then run `deskset doctor` again',
+        message: `could not read the Displays: ${message(err)}`,
+        fix: 'run `deskset doctor` again; if it keeps failing, run `deskset status` for the full error',
       })
     }
     if (state) {
@@ -100,8 +99,8 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
       findings.push({
         level: 'warn',
         id,
-        message: `could not read the Mission Control setting ${setting.key}: ${err instanceof Error ? err.message : String(err)}`,
-        fix: 'check it by hand: System Settings > Desktop & Dock > Mission Control',
+        message: `could not read the Mission Control setting ${setting.id}: ${message(err)}`,
+        fix: 'check it by hand: System Settings > Desktop & Dock > Mission Control, "Automatically rearrange Spaces based on most recent use" must be off; then run `deskset doctor` again',
       })
       continue
     }
@@ -121,8 +120,16 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
     ['install.init-lua', '~/.hammerspoon/init.lua (hotkey Ctrl+Opt+Cmd+D)', () => install.initLua()],
     ['install.launch-agent', 'the login LaunchAgent', () => install.launchAgent()],
   ] as const) {
-    const state = await read()
-    findings.push(installFinding(id, what, state))
+    try {
+      findings.push(installFinding(id, what, await read()))
+    } catch (err) {
+      findings.push({
+        level: 'warn',
+        id,
+        message: `could not check ${what}: ${message(err)}`,
+        fix: 'check that the file is readable, then run `deskset install`',
+      })
+    }
   }
 
   return { status: worst(findings), findings }
@@ -132,6 +139,14 @@ async function checkHammerspoon(hs: HammerspoonProbe, findings: Finding[]): Prom
   const fail = (id: string, message: string, fix: string) => {
     findings.push({ level: 'fail', id, message, fix })
     return false
+  }
+  /** A probe that throws counts as a `no`, with the error added to the message. */
+  const check = async (probe: () => Promise<boolean>): Promise<{ ok: boolean; why: string }> => {
+    try {
+      return { ok: await probe(), why: '' }
+    } catch (err) {
+      return { ok: false, why: ` (${message(err)})` }
+    }
   }
   if (!hs.installed())
     return fail(
@@ -145,17 +160,21 @@ async function checkHammerspoon(hs: HammerspoonProbe, findings: Finding[]): Prom
       'Hammerspoon is not running',
       'open Hammerspoon and turn on "Launch at login"',
     )
-  if (!(await hs.ipc()))
+  const ipc = await check(() => hs.ipc())
+  if (!ipc.ok)
     return fail(
       'hammerspoon.ipc',
-      'Hammerspoon does not answer `hs -c` or has not loaded deskset',
+      `Hammerspoon does not answer \`hs -c\` or has not loaded deskset${ipc.why}`,
       'run `deskset install`, then choose Reload Config in the Hammerspoon menu',
     )
-  if (!(await hs.accessibility()))
+  const ax = await check(() => hs.accessibility())
+  if (!ax.ok)
     return fail(
       'hammerspoon.accessibility',
-      'Hammerspoon has no Accessibility permission, so it cannot switch Desktops or resize windows',
-      'turn on Hammerspoon in System Settings > Privacy & Security > Accessibility',
+      ax.why
+        ? `could not check Hammerspoon's Accessibility permission${ax.why}`
+        : 'Hammerspoon has no Accessibility permission, so it cannot switch Desktops or resize windows',
+      'turn on Hammerspoon in System Settings > Privacy & Security > Accessibility, then run `deskset doctor` again',
     )
   findings.push({
     level: 'ok',
@@ -192,6 +211,8 @@ function worst(findings: readonly Finding[]): FindingLevel {
   if (findings.some((f) => f.level === 'fail')) return 'fail'
   return findings.some((f) => f.level === 'warn') ? 'warn' : 'ok'
 }
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function fixableFindings(report: DoctorReport): Finding[] {
   return report.findings.filter((f) => f.fixable && f.level !== 'ok')

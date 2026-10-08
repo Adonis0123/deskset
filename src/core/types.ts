@@ -90,8 +90,17 @@ export interface Finding {
   fixable?: boolean
 }
 
-/** What Plan says about one Placement before Apply runs. */
-export type PlacementStatus = 'ok' | 'open' | 'misplaced' | 'display-missing' | 'desktop-missing'
+/**
+ * What Plan says about one Placement before Apply runs. `needs-new-window`: the app has windows, but other
+ * Placements claim all of them, and `open` would only bring the app forward; the user opens one by hand.
+ */
+export type PlacementStatus =
+  | 'ok'
+  | 'open'
+  | 'misplaced'
+  | 'needs-new-window'
+  | 'display-missing'
+  | 'desktop-missing'
 
 /** After Apply, `open` Placements become `opened`, `timeout` or `failed`. */
 export type ApplyStatus = Exclude<PlacementStatus, 'open'> | 'opened' | 'timeout' | 'failed'
@@ -197,4 +206,6 @@ export interface InstallChange {
 export interface InstallResult {
   applied: boolean
   changes: InstallChange[]
+  /** Whether Hammerspoon reloaded its config after init.lua changed; absent when init.lua did not change. */
+  reloaded?: boolean
 }

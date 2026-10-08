@@ -89,7 +89,12 @@ function validateDisplay(v: unknown, at: string, errors: string[]): DisplaySpec 
   if (!Array.isArray(v.desktops) || v.desktops.length === 0)
     errors.push(`${at}.desktops: must be a list with at least one Desktop, such as [{ "placements": [] }]`)
   else desktops = v.desktops.map((d, i) => validateDesktop(d, `${at}.desktops[${i}]`, errors))
-  return { uuid: String(v.uuid), name: String(v.name), desktops }
+  // An invalid uuid or name has an error above, so the Layout is never returned; '' only keeps the types simple.
+  return {
+    uuid: typeof v.uuid === 'string' ? v.uuid : '',
+    name: typeof v.name === 'string' ? v.name : '',
+    desktops,
+  }
 }
 
 /** Returns the Layout, or every problem found, each naming the field and how to fix it. */
@@ -115,11 +120,10 @@ export function validateLayout(data: unknown): { layout: Layout } | { errors: st
     data.displays.forEach((d, i) => {
       const display = validateDisplay(d, `displays[${i}]`, errors)
       if (!display) return
-      const hasUuid = isObject(d) && typeof d.uuid === 'string' && d.uuid !== ''
       const first = seen.get(display.uuid)
-      if (hasUuid && first !== undefined)
+      if (display.uuid && first !== undefined)
         errors.push(`displays[${i}].uuid: same UUID as displays[${first}]; list each Display once`)
-      else if (hasUuid) seen.set(display.uuid, i)
+      else if (display.uuid) seen.set(display.uuid, i)
       displays.push(display)
     })
   }
@@ -137,8 +141,14 @@ export function validateLayout(data: unknown): { layout: Layout } | { errors: st
   return { layout: { schemaVersion: 1, displays, ignore } }
 }
 
+/** `<path> is not a valid layout:` and one indented line per problem; the Doctor Finding adds its own fix. */
+export function layoutProblems(path: string, errors: readonly string[]): string {
+  return `${path} is not a valid layout:\n${errors.map((e) => `  ${e}`).join('\n')}`
+}
+
+/** The problems and what to do about them, for errors. */
 export function layoutErrorMessage(path: string, errors: readonly string[]): string {
-  return `${path} is not a valid layout:\n${errors.map((e) => `  ${e}`).join('\n')}\nFix the fields above, or run \`deskset snapshot\` to rewrite the file from the current desk.`
+  return `${layoutProblems(path, errors)}\nFix the fields above, or run \`deskset snapshot\` to rewrite the file from the current desk.`
 }
 
 /** Parses layout text; throws a UserError (`layout-invalid`) that lists every bad field. */

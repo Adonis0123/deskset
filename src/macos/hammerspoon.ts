@@ -1,6 +1,7 @@
 // Talking to Hammerspoon through its `hs` command line tool, and the probe Doctor uses.
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { UserError } from '../core/errors.ts'
 import type { Env } from '../core/paths.ts'
@@ -9,7 +10,7 @@ import { packageFile } from './package-root.ts'
 
 /** Where Hammerspoon.app can be: the system or the user Applications folder. */
 export function hammerspoonApp(env: Env): string | undefined {
-  const home = env.HOME ?? ''
+  const home = env.HOME || homedir()
   return ['/Applications/Hammerspoon.app', join(home, 'Applications', 'Hammerspoon.app')].find((p) =>
     existsSync(p),
   )
@@ -18,6 +19,30 @@ export function hammerspoonApp(env: Env): string | undefined {
 /** Quotes a string as a Lua string literal. */
 export function luaString(s: string): string {
   return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`
+}
+
+/** `hs` exits with EX_DATAERR (65) when it reached Hammerspoon and the Lua code raised an error. */
+const EX_DATAERR = 65
+
+/**
+ * The error for a failed `hs -c`. A Lua error means Hammerspoon answered and deskset's code broke, which reloading
+ * or reinstalling may fix; anything else (exit 69, a timeout, no `hs`) means `hs` could not reach Hammerspoon.
+ */
+export function hsError(
+  exitCode: number | string | null | undefined,
+  stderr: string,
+  fallback: string,
+): UserError {
+  const first = (stderr.trim() || fallback.trim()).split('\n')[0]
+  if (exitCode === EX_DATAERR)
+    return new UserError(
+      `deskset's Lua code failed in Hammerspoon (${first}); run \`deskset install\` and choose Reload Config in Hammerspoon's menu, and if it keeps failing report this message as a deskset bug`,
+      { code: 'hammerspoon-lua' },
+    )
+  return new UserError(
+    `Hammerspoon did not answer (${first}); open Hammerspoon and run \`deskset install\`, which loads its command line support`,
+    { code: 'hammerspoon-ipc' },
+  )
 }
 
 /**
@@ -44,13 +69,7 @@ export function hsEval(env: Env, lua: string, timeoutS = 5): Promise<string> {
       ['-q', '-t', String(timeoutS), '-c', code],
       { timeout: (timeoutS + 3) * 1000, encoding: 'utf8' },
       (err, stdout, stderr) => {
-        if (err)
-          reject(
-            new UserError(
-              `Hammerspoon did not answer (${(stderr || err.message).trim().split('\n')[0]}); open Hammerspoon and run \`deskset install\`, which loads its command line support`,
-              { code: 'hammerspoon-ipc' },
-            ),
-          )
+        if (err) reject(hsError((err as { code?: number | string | null }).code, stderr, err.message))
         else resolve(stdout.trim())
       },
     )

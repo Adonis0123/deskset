@@ -10,15 +10,20 @@ b='(^|[^A-Za-z0-9_-])'
 # Each alternative is a complete credential shape or a private-layout marker, never a bare prefix.
 pattern="${home_prefix}[A-Za-z0-9._-]+/|/home/[a-z][a-z0-9_-]+/|[A-Za-z]:\\\\Users\\\\[^\\\\]+|${b}sk-[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}|npm_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|hooks\\.slack\\.com/services/[A-Za-z0-9/]+|open\\.feishu\\.cn/open-apis/bot/v2/hook/[a-f0-9-]{20,}"
 status=0
-# NUL-separated so file names with spaces are scanned too; -I skips binary files such as screenshots.
-if git ls-files -z --cached --others --exclude-standard -- ':!scripts/leak-check.sh' ':!pnpm-lock.yaml' \
-  | xargs -0 grep -I -n -E "$pattern" --; then
+# NUL-separated so file names with spaces are scanned too; -I skips binary files such as screenshots; -s silences
+# files that are tracked but deleted from the worktree. Findings are decided by grep's output, not by the exit status
+# of xargs, which is non-zero for reasons that say nothing about matches (a missing file, or one batch of several
+# without a match).
+found=$(git ls-files -z --cached --others --exclude-standard -- ':!scripts/leak-check.sh' ':!pnpm-lock.yaml' \
+  | xargs -0 grep -I -s -n -E "$pattern" --)
+if [ -n "$found" ]; then
+  printf '%s\n' "$found" >&2
   echo "leak-check: replace the values above with placeholders (<home>, \$HOME, <token>)" >&2
   status=1
 fi
 stray=$(git ls-files --cached --others --exclude-standard | grep -E '(^|/)(proxy\.env|auth\.json|\.claude\.json|\.npmrc|id_rsa|id_ed25519|.*\.pem|.*\.env(\..*)?)$' | grep -v -E '(^|/)fixtures/')
 if [ -n "$stray" ]; then
-  printf 'leak-check: credential-shaped file would be published: %s (delete it or move it under a fixtures/ directory with fake values)\n' $stray >&2
+  printf 'leak-check: credential-shaped files would be published (delete them or move them under a fixtures/ directory with fake values):\n%s\n' "$stray" >&2
   status=2
 fi
 [ "$status" -eq 0 ] && echo "leak-check: clean"

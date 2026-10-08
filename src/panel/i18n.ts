@@ -3,7 +3,7 @@
 // `{name}` is a placeholder; keys ending in `.one` / `.other` are chosen by count (Chinese uses the same text for
 // both). `en` defines the keys; `zh` must implement every one of them.
 
-export type PanelLang = 'en' | 'zh'
+type PanelLang = 'en' | 'zh'
 
 const en = {
   'top.tagline': 'Your Desktops and the apps on each.',
@@ -90,6 +90,7 @@ const en = {
   'st.misplacedHere': 'On Desktop {desktop}',
   'st.displayMissing': 'Display missing',
   'st.desktopMissing': 'Desktop missing',
+  'st.needsNewWindow': 'Open another window by hand',
   'st.opened': 'Opened',
   'st.timeout': 'Timed out',
   'st.failed': 'Failed',
@@ -101,6 +102,8 @@ const en = {
   'stTip.displayMissing': 'Connect this Display, then Apply again.',
   'stTip.desktopMissing':
     'Add Desktops in Mission Control (Ctrl+↑, then + at the top right); deskset does not create them.',
+  'stTip.needsNewWindow':
+    "This app's windows are all in use on other Desktops, and Apply cannot make it open one more. Open another window on this Desktop by hand (for example ⌘N).",
   'stTip.opened': 'Apply opened it on this Desktop.',
   'stTip.timeout': 'The window did not appear in time. Open it by hand or Apply again.',
   'stTip.failed': 'The app did not open. Open it by hand or Apply again.',
@@ -109,6 +112,7 @@ const en = {
   'sum.ok': '{n} in place',
   'sum.open': '{n} to open',
   'sum.misplaced': '{n} misplaced',
+  'sum.needsNewWindow': '{n} need a window opened by hand',
   'sum.desktopMissing': '{n} on a missing Desktop',
   'sum.displayMissing': '{n} on a missing Display',
   'sum.opened': '{n} opened',
@@ -150,11 +154,13 @@ const en = {
   'fix.apply': 'Apply change',
   'fix.applying': 'Applying…',
   'fix.cli': 'Same as deskset doctor --fix --yes.',
+  'fix.changed': 'The settings changed since the preview. Check the change below, then apply again.',
 
   'toast.applied': 'Apply finished: {parts}',
   'toast.applyFailed': 'Apply failed: {msg}',
   'toast.snapWritten': 'Layout written',
   'toast.fixed': 'Setting changed; the Dock restarted',
+  'toast.fixNothing': 'Nothing to change; the settings were already right',
   'toast.refreshed': 'Refreshed',
   'toast.refreshFailed': 'Refresh failed: {msg}',
 
@@ -247,6 +253,7 @@ const zh: Record<MessageKey, string> = {
   'st.misplacedHere': '在桌面 {desktop}',
   'st.displayMissing': '显示器未连接',
   'st.desktopMissing': '缺少桌面',
+  'st.needsNewWindow': '需手动再开一个窗口',
   'st.opened': '已打开',
   'st.timeout': '超时',
   'st.failed': '失败',
@@ -256,6 +263,8 @@ const zh: Record<MessageKey, string> = {
   'stTip.misplaced': '应用布局不会挪动这个窗口。想放到这里，请手动拖过来。',
   'stTip.displayMissing': '连接这块显示器后再应用布局。',
   'stTip.desktopMissing': '在调度中心添加桌面（Ctrl+↑，再点右上角的 +）；deskset 不会创建桌面。',
+  'stTip.needsNewWindow':
+    '这个应用的窗口都在别的桌面上用着，应用布局没法让它多开一个；请在这个桌面手动再开一个（例如 ⌘N）。',
   'stTip.opened': '应用布局时已在此桌面打开。',
   'stTip.timeout': '窗口没有按时出现。请手动打开，或再应用一次。',
   'stTip.failed': '应用没有打开。请手动打开，或再应用一次。',
@@ -264,6 +273,7 @@ const zh: Record<MessageKey, string> = {
   'sum.ok': '{n} 个已就位',
   'sum.open': '{n} 个待打开',
   'sum.misplaced': '{n} 个在别的桌面',
+  'sum.needsNewWindow': '{n} 个需手动开窗口',
   'sum.desktopMissing': '{n} 个缺少桌面',
   'sum.displayMissing': '{n} 个所在显示器未连接',
   'sum.opened': '{n} 个已打开',
@@ -302,11 +312,13 @@ const zh: Record<MessageKey, string> = {
   'fix.apply': '应用改动',
   'fix.applying': '应用中…',
   'fix.cli': '等同于 deskset doctor --fix --yes。',
+  'fix.changed': '预览之后设置有变化。请先看下面新的改动，再应用。',
 
   'toast.applied': '应用布局完成：{parts}',
   'toast.applyFailed': '应用布局失败：{msg}',
   'toast.snapWritten': '布局已写入',
   'toast.fixed': '设置已修改，程序坞已重启',
+  'toast.fixNothing': '没有需要修改的设置，已经是正确的',
   'toast.refreshed': '已刷新',
   'toast.refreshFailed': '刷新失败：{msg}',
 

@@ -1,13 +1,9 @@
 // Browsers keep any number of windows, so a browser Placement always gets a window of its own: Apply opens a new
-// window instead of reporting the browser's other windows as misplaced (spec §2).
+// window instead of reporting the browser's other windows as misplaced (spec §2). Arc is not listed: how to open
+// a new Arc window has not been tested, so it is treated as a plain app.
 import type { Placement } from './types.ts'
 
-export const BROWSERS: readonly string[] = [
-  'com.google.Chrome',
-  'com.apple.Safari',
-  'company.thebrowser.Browser',
-  'com.microsoft.edgemac',
-]
+export const BROWSERS: readonly string[] = ['com.google.Chrome', 'com.apple.Safari', 'com.microsoft.edgemac']
 
 /** Chromium browsers accept `--new-window [url]`. */
 export const CHROMIUM: readonly string[] = ['com.google.Chrome', 'com.microsoft.edgemac']

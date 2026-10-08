@@ -21,12 +21,44 @@ export function openArgs(p: Placement, home: string): string[] {
   return ['-b', p.app, ...(p.url ? [p.url] : []), ...(path ? [path] : [])]
 }
 
+/** How long `open` and Safari's AppleScript may take; the first AppleScript can wait on a permission prompt. */
+const OPEN_TIMEOUT_MS = 30_000
+
 function open(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile('open', args, { timeout: 30_000, encoding: 'utf8' }, (err, _out, stderr) => {
+    execFile('open', args, { timeout: OPEN_TIMEOUT_MS, encoding: 'utf8' }, (err, _out, stderr) => {
       if (err) reject(new Error(`open ${args.join(' ')} failed: ${(stderr || err.message).trim()}`))
       else resolve()
     })
+  })
+}
+
+/** Runs one AppleScript command for Safari. */
+export function safari(command: string, timeoutMs = OPEN_TIMEOUT_MS, osascript = 'osascript'): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      osascript,
+      ['-e', `tell application id "com.apple.Safari" to ${command}`],
+      { timeout: timeoutMs, encoding: 'utf8' },
+      (err, _out, stderr) => {
+        if (!err) return resolve()
+        const allow =
+          'allow the app that ran deskset (Hammerspoon for the hotkey, node for the login item, else your terminal) to control Safari in System Settings > Privacy & Security > Automation, then run `deskset apply` again'
+        if ((err as { killed?: boolean }).killed)
+          reject(
+            new Error(
+              `Safari did not answer within ${timeoutMs / 1000} s; macOS may be waiting for permission: ${allow}`,
+            ),
+          )
+        else {
+          const why = (stderr || err.message).trim()
+          // -1743: the Automation permission was denied.
+          reject(
+            new Error(/-1743|not authori[sz]ed/i.test(why) ? `Safari: ${why}; ${allow}` : `Safari: ${why}`),
+          )
+        }
+      },
+    )
   })
 }
 
@@ -60,14 +92,7 @@ export function createDriver(env: Env): DeskDriver {
         const make = p.url
           ? `make new document with properties {URL:${JSON.stringify(p.url)}}`
           : 'make new document'
-        await new Promise<void>((resolve, reject) =>
-          execFile(
-            'osascript',
-            ['-e', `tell application id "com.apple.Safari" to ${make}`],
-            (err, _o, stderr) =>
-              err ? reject(new Error(`Safari: ${(stderr || err.message).trim()}`)) : resolve(),
-          ),
-        )
+        await safari(make)
         return
       }
       await open(openArgs(p, home))

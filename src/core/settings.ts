@@ -2,16 +2,16 @@
 // on) and required off:
 // - `mru-spaces`: macOS reorders Desktops by recent use, so "Desktop N" would not stay the same Desktop.
 // "Switch to a Space with open windows for the application" (`workspaces-auto-swoosh`) is not on the list: Apply
-// opens only apps without windows elsewhere and new browser windows, which land on the current Desktop either way,
-// and people rely on it to reach an app from the menu bar.
-import type { CommandRunner } from './types.ts'
+// opens a plain app only when it has no window at all (otherwise the Placement is `misplaced` or
+// `needs-new-window`), steps back to the target Desktop when an opened app (a browser) takes the Display elsewhere,
+// and was tested with the setting on (spec §2). People rely on it to reach an app from the menu bar.
+import type { CommandRunner, Finding } from './types.ts'
 
 const DOMAIN = 'com.apple.dock'
 
 export interface DockSetting {
-  /** Finding id suffix: `settings.<id>`. */
-  id: 'mru-spaces'
-  key: string
+  /** The `defaults` key in com.apple.dock, and the Finding id suffix: `settings.<id>`. */
+  id: string
   /** Shown when the setting is on. */
   problem: string
   /** Shown when the setting is off. */
@@ -21,7 +21,6 @@ export interface DockSetting {
 export const DOCK_SETTINGS: readonly DockSetting[] = [
   {
     id: 'mru-spaces',
-    key: 'mru-spaces',
     problem:
       '"Automatically rearrange Spaces based on most recent use" is on; Desktops change order, so the layout would not match',
     ok: 'Desktops keep their order',
@@ -30,13 +29,29 @@ export const DOCK_SETTINGS: readonly DockSetting[] = [
 
 /** The shell command `doctor --fix` runs for these settings, shown before it runs. */
 export function fixCommand(settings: readonly DockSetting[]): string {
-  return `${settings.map((s) => `defaults write ${DOMAIN} ${s.key} -bool false`).join(' && ')} && killall Dock`
+  return `${settings.map((s) => `defaults write ${DOMAIN} ${s.id} -bool false`).join(' && ')} && killall Dock`
 }
 
-/** True when the setting is on. An absent key means macOS's default, which is on. */
+/**
+ * What `doctor --fix` would do for these fixable Findings (from `fixableFindings`): their ids, to pass to
+ * `Runtime.fixSettings`, and the command it runs, to show before it runs.
+ */
+export function settingsFixes(fixable: readonly Finding[]): { ids: string[]; change: string } {
+  const ids = fixable.map((f) => f.id)
+  return { ids, change: fixCommand(DOCK_SETTINGS.filter((s) => ids.includes(`settings.${s.id}`))) }
+}
+
+/**
+ * True when the setting is on. An absent key means macOS's default, which is on. Throws when `defaults` fails for
+ * any other reason, so the setting reads as unknown rather than on.
+ */
 export async function readDockSetting(run: CommandRunner, setting: DockSetting): Promise<boolean> {
-  const r = await run('defaults', ['read', DOMAIN, setting.key])
-  if (r.code !== 0) return true
+  const r = await run('defaults', ['read', DOMAIN, setting.id])
+  if (r.code === 1 && /does not exist/.test(r.stderr)) return true
+  if (r.code !== 0)
+    throw new Error(
+      `\`defaults read ${DOMAIN} ${setting.id}\` failed: ${r.stderr.trim() || `exit ${r.code}`}`,
+    )
   return !['0', 'false', 'no'].includes(r.stdout.trim().toLowerCase())
 }
 
@@ -47,10 +62,10 @@ export async function disableDockSettings(
 ): Promise<void> {
   if (settings.length === 0) return
   for (const s of settings) {
-    const w = await run('defaults', ['write', DOMAIN, s.key, '-bool', 'false'])
+    const w = await run('defaults', ['write', DOMAIN, s.id, '-bool', 'false'])
     if (w.code !== 0)
       throw new Error(
-        `defaults write ${DOMAIN} ${s.key} failed: ${w.stderr.trim() || `exit ${w.code}`}; run \`${fixCommand(settings)}\` by hand`,
+        `defaults write ${DOMAIN} ${s.id} failed: ${w.stderr.trim() || `exit ${w.code}`}; run \`${fixCommand(settings)}\` by hand`,
       )
   }
   const k = await run('killall', ['Dock'])

@@ -2,11 +2,11 @@
 import { fixableFindings } from '../core/doctor.ts'
 import { tildify } from '../core/paths.ts'
 import { countStatuses } from '../core/plan.ts'
-import { DOCK_SETTINGS, fixCommand } from '../core/settings.ts'
+import { settingsFixes } from '../core/settings.ts'
 import type { InstallResult } from '../core/types.ts'
 import type { Runtime } from '../runtime.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
-import { c, deskLines, doctorLines, planSummary } from './format.ts'
+import { c, cErr, deskLines, doctorLines, planSummary } from './format.ts'
 
 export interface Io {
   out(s: string): void
@@ -51,10 +51,10 @@ export async function cmdApply(a: ParsedArgs, ctx: Ctx): Promise<number> {
     for (const line of deskLines(run.result.displays)) ctx.io.out(line)
     ctx.io.out(`\n${run.result.summary}`)
     if (!run.result.returnedToStart)
-      ctx.io.err(c.yellow('Could not switch every Display back to the Desktop it started on.'))
+      ctx.io.err(cErr.yellow('Could not switch every Display back to the Desktop it started on.'))
     if (run.missingDisplays?.length)
       ctx.io.err(
-        c.yellow(
+        cErr.yellow(
           `Not connected after waiting: ${run.missingDisplays.join(', ')}; run \`deskset apply\` once they are.`,
         ),
       )
@@ -93,8 +93,7 @@ export async function cmdDoctor(a: ParsedArgs, ctx: Ctx): Promise<number> {
   const rt = ctx.runtime()
   let report = await rt.doctor()
   const fixes = a.flags.has('fix') ? fixableFindings(report) : []
-  const ids = fixes.map((f) => f.id)
-  const change = fixCommand(DOCK_SETTINGS.filter((s) => ids.includes(`settings.${s.id}`)))
+  const { ids, change } = settingsFixes(fixes)
   const applied = fixes.length > 0 && a.flags.has('yes')
   if (applied) {
     await rt.fixSettings(ids)
@@ -104,8 +103,7 @@ export async function cmdDoctor(a: ParsedArgs, ctx: Ctx): Promise<number> {
   const fixList = fixes.map((f) => ({ id: f.id, change, applied }))
   if (a.flags.has('json')) json(ctx.io, { status: report.status, findings: report.findings, fixes: fixList })
   else {
-    const home = `${rt.paths.home}/`
-    for (const line of doctorLines(report)) ctx.io.out(line.split(home).join('~/'))
+    for (const line of doctorLines(report)) ctx.io.out(tildify(line, rt.paths.home))
     if (applied) ctx.io.out(`\n${c.green('✓')} ran \`${change}\``)
     else if (pending)
       ctx.io.out(`\n--fix would run:\n  ${change}\n${c.cyan('Run it with `deskset doctor --fix --yes`.')}`)
@@ -128,6 +126,14 @@ function printInstall(ctx: Ctx, a: ParsedArgs, r: InstallResult, verb: 'install'
   ctx.io.out(r.applied ? 'Done:' : `\`deskset ${verb}\` would:`)
   for (const ch of todo) ctx.io.out(`  ${ch.action} ${ch.path}`)
   if (!r.applied) ctx.io.out(c.cyan(`\nRun \`deskset ${verb} --yes\` to do it.`))
+  else if (r.reloaded === false)
+    ctx.io.out(
+      c.cyan(
+        verb === 'install'
+          ? '\nHammerspoon has not loaded the new config yet, so the hotkey does not work: open Hammerspoon, or if it is open choose Reload Config in its menu bar menu.'
+          : '\nHammerspoon still has the hotkey until it reloads its config: choose Reload Config in its menu bar menu, or quit Hammerspoon.',
+      ),
+    )
 }
 
 export async function cmdInstall(a: ParsedArgs, ctx: Ctx): Promise<number> {

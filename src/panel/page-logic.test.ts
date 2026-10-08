@@ -5,7 +5,6 @@ import {
   appHue,
   arrangementMap,
   autoRefresh,
-  canFix,
   desktopCount,
   diffKind,
   displayRows,
@@ -37,15 +36,22 @@ describe('page logic', () => {
   it('gives every Plan and Apply status a chip with a level and a next step', () => {
     const chip = (status: string, extra = {}) => statusChip({ placement: { app: 'a.b' }, status, ...extra })
     assert.deepEqual(
-      ['ok', 'open', 'display-missing', 'desktop-missing', 'opened', 'timeout', 'failed'].map((s) => [
-        chip(s).key,
-        chip(s).level,
-      ]),
+      [
+        'ok',
+        'open',
+        'display-missing',
+        'desktop-missing',
+        'needs-new-window',
+        'opened',
+        'timeout',
+        'failed',
+      ].map((s) => [chip(s).key, chip(s).level]),
       [
         ['st.ok', 'ok'],
         ['st.open', 'accent'],
         ['st.displayMissing', 'muted'],
         ['st.desktopMissing', 'warn'],
+        ['st.needsNewWindow', 'warn'],
         ['st.opened', 'ok'],
         ['st.timeout', 'fail'],
         ['st.failed', 'fail'],
@@ -65,6 +71,7 @@ describe('page logic', () => {
     assert.deepEqual(statusChip(here, 'B').key, 'st.misplacedHere')
     assert.deepEqual(statusChip(here, 'B').vars, { desktop: 3 })
     assert.equal(statusChip(here, 'A').key, 'st.misplaced', 'another Display still names it')
+    assert.equal(chip('needs-new-window').tip, 'stTip.needsNewWindow')
     assert.deepEqual(chip('weird').vars, { status: 'weird' })
   })
 
@@ -100,6 +107,12 @@ describe('page logic', () => {
       ['sum.opened', 'sum.ok'],
     )
     assert.deepEqual(summaryParts({}), [])
+    assert.deepEqual(summaryParts({ ok: 1, misplaced: 1, 'needs-new-window': 2, 'desktop-missing': 1 }), [
+      { key: 'sum.misplaced', vars: { n: 1 } },
+      { key: 'sum.needsNewWindow', vars: { n: 2 } },
+      { key: 'sum.desktopMissing', vars: { n: 1 } },
+      { key: 'sum.ok', vars: { n: 1 } },
+    ])
   })
 
   it('sorts Findings fail, warn, ok and keeps their order inside a level', () => {
@@ -110,9 +123,6 @@ describe('page logic', () => {
       ),
       ['c', 'e', 'b', 'd', 'a'],
     )
-    assert.equal(canFix([{ level: 'fail', fixable: true }]), true)
-    assert.equal(canFix([{ level: 'ok', fixable: true }, { level: 'warn' }]), false)
-    assert.equal(canFix(undefined), false)
   })
 
   it('picks the main view: loading, error, empty, invalid, unreadable, desk error, plan', () => {
@@ -257,7 +267,15 @@ describe('autoRefresh', () => {
 })
 
 describe('shouldReload', () => {
-  const base = { pageBuild: 'a', serverBuild: 'b', busy: null, dialogOpen: false }
+  const base = {
+    pageBuild: 'a',
+    serverBuild: 'b',
+    busy: null,
+    dialogOpen: false,
+    appliedAt: null,
+    now: 100_000,
+    keepAppliedMs: 15_000,
+  }
   it('reloads when the server renders another build', () => {
     assert.equal(shouldReload(base), true)
     assert.equal(shouldReload({ ...base, serverBuild: 'a' }), false)
@@ -267,5 +285,9 @@ describe('shouldReload', () => {
     assert.equal(shouldReload({ ...base, dialogOpen: true }), false)
     assert.equal(shouldReload({ ...base, serverBuild: undefined }), false)
     assert.equal(shouldReload({ ...base, pageBuild: '' }), false)
+  })
+  it('waits while an Apply result is still shown, then reloads', () => {
+    assert.equal(shouldReload({ ...base, appliedAt: 90_000 }), false, 'shown for 10 s of 15')
+    assert.equal(shouldReload({ ...base, appliedAt: 85_000 }), true, 'shown for 15 s')
   })
 })

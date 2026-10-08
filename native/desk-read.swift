@@ -12,12 +12,21 @@ typealias CGSConnection = Int32
 
 let cid = _CGSDefaultConnection()
 
+// A Display's UUID, or nil when it was unplugged while this runs; such a Display is left out.
+func displayUUID(_ number: CGDirectDisplayID) -> String? {
+  guard let ref = CGDisplayCreateUUIDFromDisplayID(number),
+    let uuid = CFUUIDCreateString(nil, ref.takeRetainedValue())
+  else { return nil }
+  return uuid as String
+}
+
 // Frames are CGDisplayBounds: global points, origin at the top left of the main display, y going down, the same
 // arrangement System Settings > Displays shows.
 var screens: [String: (name: String, builtIn: Bool, frame: CGRect)] = [:]
 for screen in NSScreen.screens {
-  guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { continue }
-  let uuid = CFUUIDCreateString(nil, CGDisplayCreateUUIDFromDisplayID(number).takeRetainedValue())! as String
+  guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32,
+    let uuid = displayUUID(number)
+  else { continue }
   screens[uuid] = (screen.localizedName, CGDisplayIsBuiltin(number) != 0, CGDisplayBounds(number))
 }
 
@@ -28,7 +37,8 @@ for entry in CGSCopyManagedDisplaySpaces(cid) as? [[String: Any]] ?? [] {
   var uuid = entry["Display Identifier"] as? String ?? ""
   // With a single display macOS reports "Main" instead of the UUID.
   if uuid == "Main" {
-    uuid = CFUUIDCreateString(nil, CGDisplayCreateUUIDFromDisplayID(CGMainDisplayID()).takeRetainedValue())! as String
+    guard let main = displayUUID(CGMainDisplayID()) else { continue }
+    uuid = main
   }
   let current = (entry["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int ?? 0
   var desktops: [[String: Any]] = []
@@ -82,9 +92,11 @@ for window in windows {
   }
 }
 
-// Browsers keep popups (address-bar suggestions, side panels) as separate windows that sit almost entirely
-// inside one of their real windows. A window with 80% or more of its area inside a larger window of the same app
-// on the same Desktop is one of those.
+// Popups that live in separate windows: a window with 80% or more of its area inside a larger window of the same
+// app on the same Desktop is not counted. The rule is needed for browsers (Chrome keeps address-bar suggestions
+// and side panels as such windows, which would otherwise read as extra browser windows), and it applies to every
+// app, because a real window of the same app lying almost entirely inside another on one Desktop is rare and
+// counting it is the worse mistake: a Placement would look satisfied by a popup.
 func isPopup(_ w: Found, among list: [Found]) -> Bool {
   let area = w.rect.width * w.rect.height
   return list.contains { other in

@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import type { Layout } from '../core/types.ts'
-import type { RuntimeDeps } from '../runtime.ts'
+import type { DisplayResult, InstallResult, Layout, PlacementStatus } from '../core/types.ts'
+import type { Runtime, RuntimeDeps } from '../runtime.ts'
 import {
   FakeDesk,
   type FakeDisplay,
@@ -17,6 +17,9 @@ import {
   fakeInstall,
   win,
 } from '../testing/fake-desk.ts'
+import { parseArgs } from './args.ts'
+import { cmdInstall, cmdUninstall } from './commands.ts'
+import { deskLines, planSummary } from './format.ts'
 import { main } from './main.ts'
 
 const MAIN = fileURLToPath(new URL('./main.ts', import.meta.url))
@@ -169,6 +172,23 @@ describe('apply', () => {
       assert.equal(r.code, 1)
       assert.match(r.out, /Notion timed out/)
       assert.match(r.out, /1 timed out/)
+    })
+  })
+
+  // The hotkey runs `apply --json` and notifies only for the error envelope: Apply notifies its own result.
+  it('--json tells the hotkey whether Apply ran (result) or stopped before it (error)', async () => {
+    await withHome(async (home, path) => {
+      const missing = await deskset(home, ['apply', '--json'], { driver: new FakeDesk(displays()) })
+      assert.equal(missing.code, 1)
+      assert.equal(typeof missing.json.error, 'string')
+      assert.equal(missing.json.result, undefined)
+      await writeJson(path, layout)
+      const desk = new FakeDesk(displays(), { onOpen: 'never' })
+      const timedOut = await deskset(home, ['apply', '--json'], { driver: desk })
+      assert.equal(timedOut.code, 1)
+      assert.equal(timedOut.json.error, undefined)
+      assert.ok(timedOut.json.result)
+      assert.equal(desk.notifications.length, 1)
     })
   })
 
@@ -373,5 +393,60 @@ describe('entry point', () => {
       assert.deepEqual(Object.keys(body), ['schemaVersion', 'error', 'code'])
       assert.equal(body.code, 'layout-missing')
     })
+  })
+})
+
+describe('install output', () => {
+  const run = async (cmd: typeof cmdInstall, argv: string[], r: InstallResult) => {
+    let out = ''
+    const runtime = { install: async () => r, uninstall: async () => r } as unknown as Runtime
+    const code = await cmd(parseArgs(argv, ['yes', 'json']), {
+      io: { out: (s) => (out += `${s}\n`), err: (s) => (out += `${s}\n`) },
+      runtime: () => runtime,
+    })
+    return { code, out }
+  }
+  const changes = (action: 'create' | 'remove') => [{ path: '~/.hammerspoon/init.lua', action }]
+
+  it('says how to load the hotkey when Hammerspoon could not reload after install', async () => {
+    const r = await run(cmdInstall, ['--yes'], { applied: true, changes: changes('create'), reloaded: false })
+    assert.equal(r.code, 0)
+    assert.match(r.out, /Done:\n {2}create ~\/\.hammerspoon\/init\.lua/)
+    assert.match(r.out, /open Hammerspoon, or if it is open choose Reload Config/)
+    const ok = await run(cmdInstall, ['--yes'], { applied: true, changes: changes('create'), reloaded: true })
+    assert.doesNotMatch(ok.out, /Reload Config/)
+  })
+
+  it('says the hotkey stays until Hammerspoon reloads after uninstall, and keeps reloaded in --json', async () => {
+    const r = await run(cmdUninstall, [], { applied: true, changes: changes('remove'), reloaded: false })
+    assert.match(r.out, /still has the hotkey.*Reload Config/)
+    const j = await run(cmdUninstall, ['--json'], {
+      applied: true,
+      changes: changes('remove'),
+      reloaded: false,
+    })
+    assert.equal((JSON.parse(j.out) as InstallResult).reloaded, false)
+  })
+})
+
+describe('format', () => {
+  it('names needs-new-window and says what to do about it', () => {
+    const displays: DisplayResult<PlacementStatus>[] = [
+      {
+        uuid: 'A',
+        name: 'Built-in',
+        connected: true,
+        desktopsFound: 1,
+        desktops: [
+          {
+            index: 1,
+            spaceId: 1,
+            placements: [{ placement: { app: SLACK, name: 'Slack' }, status: 'needs-new-window' }],
+          },
+        ],
+      },
+    ]
+    assert.match(deskLines(displays).join('\n'), /Slack open another window by hand/)
+    assert.match(planSummary(displays), /1 to open by hand .*⌘N/)
   })
 })

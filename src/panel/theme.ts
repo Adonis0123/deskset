@@ -110,7 +110,7 @@ export interface PanelTheme {
 }
 
 /** Token name to the CSS custom property the page reads. */
-export const THEME_TOKENS: Record<keyof PanelThemeTokens, string> = {
+const THEME_TOKENS: Record<keyof PanelThemeTokens, string> = {
   font: '--font',
   monoFont: '--mono',
   fontSize: '--font-size',
@@ -178,27 +178,35 @@ export interface ResolvedTheme {
   dark: string[]
 }
 
-export const MAX_THEME_VALUE = 200
+const MAX_THEME_VALUE = 200
 // Letters, digits, spaces and the punctuation CSS values need (`#`, `%`, `(`, `)`, `,`, `.`, `+`, `-`, `/`, quotes, `_`).
-// Nothing that ends a declaration, a block or the <style> element (`;`, `{`, `}`, `<`), no escapes (`\`), no comments (`*`)
-// and no `:`, so no URL scheme either.
+// Nothing that ends a declaration, a block or the <style> element (`;`, `{`, `}`, `<`), no escapes (`\`) and no
+// comments (`*`), so a value stays inside its own declaration. No `:` and no `url(` keep the obvious URLs out, but
+// not every one: `image-set("//host/a.png")` passes this check. What stops such a value from loading anything is the
+// page's CSP (`default-src 'none'` with only `img-src 'self' data:`), not this check.
 const VALUE_RE = /^[A-Za-z0-9 #%(),.+\-/'"_]+$/
 
 /** Why a theme value is unsafe or malformed, or null when it can go into the style block as is. */
-export function themeValueProblem(value: unknown): string | null {
+function themeValueProblem(value: unknown): string | null {
   if (typeof value !== 'string') return 'must be a string'
   if (!value.trim()) return 'must not be empty'
   if (value.length > MAX_THEME_VALUE) return `is over ${MAX_THEME_VALUE} characters`
   if (!VALUE_RE.test(value))
     return 'may hold only letters, digits, spaces and # % ( ) , . + - / \' " _ (no ; { } < \\ * or :)'
   if (/url\s*\(/i.test(value)) return 'must not load a URL'
+  // A quote opens a string that only the same kind of quote closes, so `"O'Brien Sans"` is one string; brackets
+  // count only outside strings.
+  let quote = ''
   let depth = 0
   for (const c of value) {
-    if (c === '(') depth++
-    else if (c === ')' && --depth < 0) break
+    if (quote) {
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (c === '(') depth++
+    else if (c === ')' && --depth < 0) return 'has unbalanced parentheses'
   }
+  if (quote) return 'has an unclosed quote'
   if (depth !== 0) return 'has unbalanced parentheses'
-  if (value.split('"').length % 2 === 0 || value.split("'").length % 2 === 0) return 'has an unclosed quote'
   return null
 }
 

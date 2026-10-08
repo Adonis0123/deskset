@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { tildify } from '../core/paths.ts'
 import type { Layout } from '../core/types.ts'
 import { createRuntime, type RuntimeDeps } from '../runtime.ts'
 import {
@@ -23,12 +24,14 @@ import {
   createPanelHandler,
   type FixResponse,
   MAX_BODY_BYTES,
+  MAX_QUEUED_WRITES,
   type PanelHandler,
   type PanelHandlerOptions,
   type PanelState,
   type SnapshotResponse,
 } from './handler.ts'
-import { jsonForScript, pageStyles, renderPage } from './page.ts'
+import { jsonForScript, renderPage } from './page.ts'
+import { pageStyles } from './page-styles.ts'
 import { startPanelServer } from './server.ts'
 import { resolveTheme } from './theme.ts'
 
@@ -258,9 +261,19 @@ describe('panel handler security', () => {
           assert.equal((await post(port, path, 'x'.repeat(MAX_BODY_BYTES + 10), good)).status, 413)
           assert.equal((await post(port, path, '[1]', good)).status, 400)
           assert.equal((await post(port, path, { confirm: 'yes' }, good)).status, 400)
-          assert.equal((await request(port, 'GET', '/api/apply')).status, 405)
-          assert.equal((await request(port, 'DELETE', '/api/apply')).status, 405)
+          for (const [method, path, allow] of [
+            ['GET', '/api/apply', 'POST'],
+            ['DELETE', '/api/apply', 'POST'],
+            ['POST', '/api/state', 'GET, HEAD'],
+            ['PUT', '/', 'GET, HEAD'],
+          ] as const) {
+            const r = await request(port, method, path, good)
+            assert.equal(r.status, 405, `${method} ${path}`)
+            assert.equal(r.headers.allow, allow, `${method} ${path}`)
+          }
           assert.equal((await post(port, '/api/nothing', {}, good)).status, 404)
+          for (const method of ['GET', 'HEAD', 'DELETE', 'PUT'])
+            assert.equal((await request(port, method, '/api/nothing')).status, 404, method)
           assert.deepEqual(d.desk.calls, [], 'no refused request reached the desk')
           assert.equal((await post(port, path, {}, good)).status, 200)
         } finally {
@@ -495,6 +508,8 @@ describe('panel API', () => {
         assert.equal(r.status, 400)
         assert.equal(r.body.code, 'layout-missing')
         assert.match(r.body.error, /run `deskset snapshot`/)
+        assert.ok(r.body.error.includes('~/.config/deskset/layout.json'), r.body.error)
+        assert.ok(!r.body.error.includes(d.home), 'the error shows ~, not HOME')
         assert.deepEqual(d.desk.calls, [])
       } finally {
         await close(server)
@@ -589,6 +604,205 @@ describe('panel API', () => {
   })
 })
 
+describe('panel API checks', () => {
+  it('snapshot: a first write is refused when the desk changed since the preview, though no changes are listed', async () => {
+    await withDesk(async (d) => {
+      const { server, port, good } = await panel(d)
+      try {
+        const preview = await post<SnapshotResponse>(port, '/api/snapshot', { confirm: false }, good)
+        assert.equal(preview.body.previous, 'missing')
+        assert.deepEqual(preview.body.changes, [])
+        assert.match(preview.body.signature, /^[\w-]{22}$/)
+
+        d.desk.displays[0]!.desktops[1]!.windows.push(win(7, NOTION, { appName: 'Notion' }))
+        const stale = await post<{ code: string; data: SnapshotResponse }>(
+          port,
+          '/api/snapshot',
+          { confirm: true, changes: preview.body.changes, signature: preview.body.signature },
+          good,
+        )
+        assert.equal(stale.status, 409)
+        assert.equal(stale.body.code, 'changed')
+        assert.notEqual(stale.body.data.signature, preview.body.signature)
+        assert.deepEqual(stale.body.data.displays, [{ name: 'Built-in', desktops: 2, placements: 2 }])
+        await assert.rejects(readFile(d.layoutPath), 'nothing was written')
+
+        const ok = await post<SnapshotResponse>(
+          port,
+          '/api/snapshot',
+          { confirm: true, changes: [], signature: stale.body.data.signature },
+          good,
+        )
+        assert.equal(ok.body.written, true)
+        assert.equal(
+          (await post(port, '/api/snapshot', { confirm: true, signature: 7 }, good)).status,
+          400,
+          'a signature that is not a string',
+        )
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('doctor fix: confirm applies only the change the preview showed, else 409 with the new preview', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port, good } = await panel(d)
+        try {
+          const preview = await post<FixResponse>(port, '/api/doctor/fix', { confirm: false }, good)
+          const shown = [preview.body.fixes[0]!.change]
+          const stale = await post<{ code: string; data: FixResponse }>(
+            port,
+            '/api/doctor/fix',
+            { confirm: true, expected: ['defaults write something else'] },
+            good,
+          )
+          assert.equal(stale.status, 409)
+          assert.equal(stale.body.code, 'changed')
+          assert.deepEqual(stale.body.data.fixes, preview.body.fixes)
+          assert.equal(d.defaults.value('mru-spaces'), true, 'nothing was changed')
+
+          // The setting was fixed elsewhere in between: the preview's change is no longer the plan.
+          d.defaults.values['mru-spaces'] = false
+          const gone = await post<{ code: string; data: FixResponse }>(
+            port,
+            '/api/doctor/fix',
+            { confirm: true, expected: shown },
+            good,
+          )
+          assert.equal(gone.status, 409)
+          assert.deepEqual(gone.body.data.fixes, [])
+          assert.ok(!d.defaults.calls.some((c) => c.startsWith('killall')), 'the Dock was not restarted')
+
+          d.defaults.values['mru-spaces'] = true
+          const done = await post<FixResponse>(
+            port,
+            '/api/doctor/fix',
+            { confirm: true, expected: shown },
+            good,
+          )
+          assert.equal(done.status, 200)
+          assert.equal(done.body.fixes[0]!.applied, true)
+          assert.equal(d.defaults.value('mru-spaces'), false)
+          // Nothing left to fix: confirming the empty plan applies nothing and says so.
+          const nothing = await post<FixResponse>(
+            port,
+            '/api/doctor/fix',
+            { confirm: true, expected: [] },
+            good,
+          )
+          assert.equal(nothing.status, 200)
+          assert.deepEqual(nothing.body.fixes, [])
+        } finally {
+          await close(server)
+        }
+      },
+      { layout, settingOn: true },
+    )
+  })
+
+  it('HEAD answers with headers only and does not read the desk', async () => {
+    await withDesk(
+      async (d) => {
+        let reads = 0
+        const real = d.desk.readState.bind(d.desk)
+        d.desk.readState = async () => {
+          reads++
+          return real()
+        }
+        let iconCalls = 0
+        d.deps.icons = async () => {
+          iconCalls++
+          return PNG
+        }
+        const { server, port } = await panel(d)
+        try {
+          const state = await request(port, 'HEAD', '/api/state')
+          assert.equal(state.status, 200)
+          assert.match(String(state.headers['content-type']), /application\/json/)
+          assert.equal(state.text, '')
+          const page = await request(port, 'HEAD', '/')
+          assert.equal(page.status, 200)
+          assert.match(String(page.headers['content-security-policy']), /frame-ancestors 'self'/)
+          assert.equal(page.text, '')
+          const icon = await request(port, 'HEAD', `/api/icon/${SLACK}.png`)
+          assert.equal(icon.status, 200)
+          assert.equal(icon.headers['content-type'], 'image/png')
+          assert.equal((await request(port, 'HEAD', '/api/icon/..%2Fx.png')).status, 400)
+          assert.equal(reads, 0, 'HEAD /api/state ran no Doctor or Plan')
+          assert.equal(iconCalls, 0, 'HEAD on an icon extracted nothing')
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it(`a write beyond ${MAX_QUEUED_WRITES} waiting ones gets 503 busy with the next step`, async () => {
+    await withDesk(
+      async (d) => {
+        let release!: () => void
+        const gate = new Promise<void>((r) => (release = r))
+        const real = d.desk.readState.bind(d.desk)
+        d.desk.readState = async () => {
+          await gate
+          return real()
+        }
+        const { server, port, good } = await panel(d)
+        try {
+          const pending = Array.from({ length: MAX_QUEUED_WRITES + 2 }, () =>
+            post<{ error?: string; code?: string }>(port, '/api/snapshot', { confirm: false }, good),
+          )
+          const first = await Promise.race(pending.map((p) => p.then((r) => r)))
+          release()
+          const all = await Promise.all(pending)
+          assert.equal(first.status, 503)
+          assert.equal(first.body.code, 'busy')
+          assert.match(first.body.error ?? '', /try again/)
+          assert.deepEqual(all.map((r) => r.status).sort(), [...Array(MAX_QUEUED_WRITES + 1).fill(200), 503])
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+})
+
+describe('home paths', () => {
+  it('shows HOME as ~ in whole paths and inside messages, and leaves other paths alone', () => {
+    const home = '/h/a.b'
+    assert.equal(tildify('/h/a.b', home), '~')
+    assert.equal(tildify('/h/a.b/', '/h/a.b/'), '~/')
+    assert.equal(tildify('/h/a.b/x/y.json', home), '~/x/y.json')
+    assert.equal(tildify('no layout at /h/a.b/.config/l.json yet', home), 'no layout at ~/.config/l.json yet')
+    assert.equal(tildify('HOME is /h/a.b.', home), 'HOME is ~.')
+    assert.equal(tildify('`/h/a.b` and /h/a.b, twice', home), '`~` and ~, twice')
+    for (const other of ['/h/a.bc/x', '/h/a.b.mine', '/x/h/a.b/y', '/h/a'])
+      assert.equal(tildify(other, home), other)
+    assert.equal(tildify('/x', '/'), '/x', 'a HOME of / hides nothing')
+  })
+})
+
+describe('panel theme values', () => {
+  const theme = (font: string) => () => resolveTheme({ light: { font } })
+  it('accepts quotes of one kind inside quotes of the other, and brackets inside strings', () => {
+    assert.doesNotThrow(theme(`"O'Brien Sans", serif`))
+    assert.doesNotThrow(theme(`'Say "Hi"', sans-serif`))
+    assert.doesNotThrow(theme(`"Odd (Font", serif`))
+  })
+  it('refuses unclosed quotes and unbalanced brackets outside strings', () => {
+    assert.throws(theme(`"Inter, serif`), /light\.font has an unclosed quote/)
+    assert.throws(theme(`'Inter", serif`), /unclosed quote/)
+    assert.throws(theme(`"A" "B`), /unclosed quote/)
+    assert.throws(theme('calc(1px'), /unbalanced parentheses/)
+    assert.throws(theme('a) (b'), /unbalanced parentheses/)
+    assert.throws(theme('url(x.png)'), /must not load a URL/)
+  })
+})
+
 describe('panel server', () => {
   it('serves on 127.0.0.1, shifts past a busy port and reuses a running deskset panel', async () => {
     await withDesk(
@@ -631,7 +845,7 @@ describe('page', () => {
     assert.equal(html.match(/<\/script>/g)?.length, html.match(/<script/g)?.length)
     assert.doesNotMatch(html, /(src|href)="https?:\/\//)
     // A refresh asked for while one runs is queued, not dropped.
-    assert.match(html, /if \(next\) return load\(next\)/)
+    assert.match(html, /if \(next\) return load\(mergeLoads\(next, /)
   })
 
   it('puts host theme tokens into the nonce style, light before dark, and fixes the scheme on request', () => {

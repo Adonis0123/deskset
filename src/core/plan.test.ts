@@ -104,6 +104,17 @@ describe('plan', () => {
     assert.deepEqual(slack.foundOn, { display: 'A', displayName: 'Display A', desktop: 2 })
   })
 
+  it('asks for a window by hand when every window of the app is claimed, and opens an app with none', () => {
+    const TERMINAL = 'com.apple.Terminal'
+    const p = plan(layout({ A: [[{ app: TERMINAL }], [{ app: NOTION }], [{ app: TERMINAL }]] }), {
+      displays: [display('A', [[win(1, TERMINAL)], [], []])],
+    })
+    assert.deepEqual(statuses(p), [[['ok'], ['open'], ['needs-new-window']]])
+    const third = p.displays[0]!.desktops[2]!.placements[0]!
+    assert.equal('windowId' in third, false)
+    assert.equal('foundOn' in third, false)
+  })
+
   it('always opens an unmatched Placement with a URL, even when the app has windows elsewhere', () => {
     const p = plan(layout({ A: [[{ app: CHROME, url: 'https://a.example/' }], []] }), {
       displays: [display('A', [[], [win(3, CHROME, { url: 'https://a.example/' })]])],
@@ -115,7 +126,7 @@ describe('plan', () => {
     const p = plan(layout({ A: [[{ app: SLACK }, { app: SLACK }, { app: SLACK }]] }), {
       displays: [display('A', [[win(1, SLACK), win(2, SLACK)]])],
     })
-    assert.deepEqual(statuses(p), [[['ok', 'ok', 'open']]])
+    assert.deepEqual(statuses(p), [[['ok', 'ok', 'needs-new-window']]])
     assert.deepEqual(
       p.displays[0]!.desktops[0]!.placements.map((x) => x.windowId),
       [1, 2, undefined],
@@ -127,12 +138,12 @@ describe('plan', () => {
     const onOwn = plan(layout({ A: [[{ app: SLACK }], [{ app: SLACK }]] }), {
       displays: [display('A', [[win(1, SLACK)], []])],
     })
-    assert.deepEqual(statuses(onOwn), [[['ok'], ['open']]])
+    assert.deepEqual(statuses(onOwn), [[['ok'], ['needs-new-window']]])
     // One stray window serves only the first unmatched Placement.
     const stray = plan(layout({ A: [[{ app: SLACK }], [{ app: SLACK }], []] }), {
       displays: [display('A', [[], [], [win(9, SLACK)]])],
     })
-    assert.deepEqual(statuses(stray), [[['misplaced'], ['open'], []]])
+    assert.deepEqual(statuses(stray), [[['misplaced'], ['needs-new-window'], []]])
   })
 
   it('handles two Chrome windows across two Displays, preferring the window with the same URL', () => {
@@ -168,6 +179,12 @@ describe('plan', () => {
       displays: [display('A', [[win(1, CHROME)]]), display('B', [[], []])],
     })
     assert.deepEqual(statuses(p), [[['ok']], [[], ['open']]])
+  })
+
+  it('treats Arc as a plain app: its window on another Desktop is misplaced', () => {
+    const ARC = 'company.thebrowser.Browser'
+    const p = plan(layout({ A: [[{ app: ARC }], []] }), { displays: [display('A', [[], [win(3, ARC)]])] })
+    assert.deepEqual(statuses(p), [[['misplaced'], []]])
   })
 
   it('counts any window of the app for a URL Placement when no URL matches', () => {

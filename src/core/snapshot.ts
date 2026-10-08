@@ -3,8 +3,6 @@ import { BROWSERS } from './browsers.ts'
 import { placementLabel } from './plan.ts'
 import type { DeskState, DisplaySpec, Layout, Placement } from './types.ts'
 
-export { BROWSERS }
-
 // Browsers get one Placement per window (with its URL when known); other apps one per Desktop.
 
 export function snapshot(state: DeskState, ignore: readonly string[] = []): Layout {
@@ -46,7 +44,7 @@ export function diff(old: Layout, next: Layout): string[] {
     const before = oldBy.get(d.uuid)
     if (!before) {
       lines.push(`+ Display ${d.name} (${d.uuid}) with ${count(d.desktops.length)}`)
-      lines.push(...placementLines('+', d))
+      lines.push(...addedPlacements(d))
       continue
     }
     if (before.name !== d.name) lines.push(`~ Display ${before.name} renamed to ${d.name}`)
@@ -64,9 +62,9 @@ export function diff(old: Layout, next: Layout): string[] {
   return lines
 }
 
-function placementLines(sign: '+' | '-', d: DisplaySpec): string[] {
+function addedPlacements(d: DisplaySpec): string[] {
   return d.desktops.flatMap((desk, i) =>
-    desk.placements.map((p) => `${sign} ${d.name} · Desktop ${i + 1}: ${placementLabel(p)}`),
+    desk.placements.map((p) => `+ ${d.name} · Desktop ${i + 1}: ${placementLabel(p)}`),
   )
 }
 

@@ -7,8 +7,6 @@ import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
 import { type ResolvedTheme, resolveTheme } from './theme.ts'
 
-export { pageStyles }
-
 export interface PageOptions {
   basePath: string
   token: string

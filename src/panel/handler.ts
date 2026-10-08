@@ -6,12 +6,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type DoctorReport, fixableFindings } from '../core/doctor.ts'
 import { UserError } from '../core/errors.ts'
 import { tildify } from '../core/paths.ts'
-import { DOCK_SETTINGS, fixCommand } from '../core/settings.ts'
+import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
@@ -19,10 +20,10 @@ import { pageBuild, renderPage } from './page.ts'
 import { type PanelTheme, resolveTheme } from './theme.ts'
 
 export const MAX_BODY_BYTES = 64 * 1024
-/** Write requests allowed to wait behind the running one; more get 409. */
+/** Write requests allowed to wait behind the running one; more get 503 `busy`. */
 export const MAX_QUEUED_WRITES = 4
 /** Header the page sends its per-instance token in. */
-export const TOKEN_HEADER = 'x-deskset-token'
+const TOKEN_HEADER = 'x-deskset-token'
 
 /** The version in deskset's package.json, found by walking up from this file (source and dist alike). */
 export function packageVersion(): string {
@@ -96,6 +97,11 @@ export interface SnapshotResponse {
   path: string
   previous: 'ok' | 'missing' | 'invalid'
   changes: string[]
+  /**
+   * Hash of the layout this preview would write. The page sends it back on confirm, so a desk that changed since the
+   * preview is caught also when there are no `changes` to compare (no layout file yet).
+   */
+  signature: string
   /** True when writing replaces an existing file, which the CLI holds behind `--yes` (exit 10). */
   needsConfirm: boolean
   written: boolean
@@ -121,11 +127,20 @@ class HttpError extends Error {
   /** Machine-readable reason the page acts on, such as `bad-token`. */
   readonly code?: string
   readonly data?: unknown
-  constructor(status: number, message: string, code?: string, data?: unknown) {
+  /** Extra response headers, such as `Allow` on a 405. */
+  readonly headers?: Record<string, string>
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    data?: unknown,
+    headers?: Record<string, string>,
+  ) {
     super(message)
     this.status = status
     if (code) this.code = code
     if (data !== undefined) this.data = data
+    if (headers) this.headers = headers
   }
 }
 
@@ -196,6 +211,13 @@ function optBool(body: Record<string, unknown>, key: string): boolean {
   return v
 }
 
+function optString(body: Record<string, unknown>, key: string): string | undefined {
+  const v = body[key]
+  if (v === undefined || v === null) return undefined
+  if (typeof v !== 'string') throw new HttpError(400, `"${key}" must be a string`)
+  return v
+}
+
 function optStrings(body: Record<string, unknown>, key: string): string[] | undefined {
   const v = body[key]
   if (v === undefined || v === null) return undefined
@@ -208,7 +230,7 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 /** Shows HOME as `~` in text meant for the page, as the CLI does. */
 function homeHider(home: string): (s: string) => string {
-  return (s) => (home && home !== '/' ? s.split(`${home}/`).join('~/') : s)
+  return (s) => tildify(s, home)
 }
 
 function hideFindings(report: DoctorReport, hide: (s: string) => string): DoctorReport {
@@ -255,13 +277,24 @@ async function buildState(rt: Runtime, opts: { version: string; readOnly: boolea
   return { ...base, ...layout, ...(await doctor) }
 }
 
+/** Hash of a layout as JSON: what a Snapshot preview showed, checked again before writing. */
+function layoutSignature(layout: unknown): string {
+  return createHash('sha256').update(JSON.stringify(layout)).digest('base64url').slice(0, 22)
+}
+
 /** Runs write requests one at a time; a few may wait, the rest are told to retry. */
 function writeQueue() {
   let tail: Promise<unknown> = Promise.resolve()
   let inFlight = 0
   return <T>(fn: () => Promise<T>): Promise<T> => {
     if (inFlight > MAX_QUEUED_WRITES)
-      return Promise.reject(new HttpError(409, 'another change is still running; try again in a moment'))
+      return Promise.reject(
+        new HttpError(
+          503,
+          'deskset is still busy with earlier changes; wait until they finish, then try again',
+          'busy',
+        ),
+      )
     inFlight++
     const run = tail.then(fn)
     tail = run.catch(() => undefined)
@@ -280,7 +313,16 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const token = randomBytes(32).toString('base64url')
   const serial = writeQueue()
   const runtime = opts.runtime
-  const getRuntime = async (): Promise<Runtime> => (typeof runtime === 'function' ? runtime() : runtime)
+  // Every HOME a Runtime reported, plus this process's, so no error message shows one (longest first, so a HOME
+  // inside another is not cut short).
+  const homes = new Set([homedir()])
+  const hideHomes = (s: string) =>
+    [...homes].sort((a, b) => b.length - a.length).reduce((out, home) => tildify(out, home), s)
+  const getRuntime = async (): Promise<Runtime> => {
+    const rt = typeof runtime === 'function' ? await runtime() : runtime
+    homes.add(rt.paths.home)
+    return rt
+  }
 
   // Every POST route maps to a CLI command. A read-only Panel refuses all of them, previews included.
   const routes: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
@@ -295,12 +337,15 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     '/api/snapshot': async (body): Promise<SnapshotResponse> => {
       const confirm = optBool(body, 'confirm')
       const expected = optStrings(body, 'changes')
+      const expectedSignature = optString(body, 'signature')
       const rt = await getRuntime()
       const p = await rt.planSnapshot()
+      const signature = layoutSignature(p.layout)
       const view = (written: boolean): SnapshotResponse => ({
         path: tildify(p.path, rt.paths.home),
         previous: p.previous,
         changes: p.changes,
+        signature,
         needsConfirm: p.needsConfirm,
         written,
         displays: p.layout.displays.map((d) => ({
@@ -310,8 +355,12 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         })),
       })
       if (!confirm) return view(false)
-      // The viewer confirmed one list of changes; if the desk moved on since, show the new list instead of writing it.
-      if (expected && JSON.stringify(expected) !== JSON.stringify(p.changes))
+      // The viewer confirmed one preview; if the desk moved on since, show the new one instead of writing it. The
+      // changes cover an existing file; the signature also covers a first write, where there are no changes to list.
+      if (
+        (expected && JSON.stringify(expected) !== JSON.stringify(p.changes)) ||
+        (expectedSignature !== undefined && expectedSignature !== signature)
+      )
         throw new HttpError(
           409,
           'the desk changed since the preview; check the new changes, then write again',
@@ -322,26 +371,45 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       if (write) await rt.writeSnapshot(p)
       return view(write)
     },
-    // `deskset doctor --fix` (preview) and `deskset doctor --fix --yes` (confirm).
+    // `deskset doctor --fix` (preview) and `deskset doctor --fix --yes` (confirm). On confirm the page sends the
+    // commands its preview showed (`expected`); if the fix plan changed since, it gets the new preview (409 `changed`).
     '/api/doctor/fix': async (body): Promise<FixResponse> => {
       const confirm = optBool(body, 'confirm')
+      const expected = optStrings(body, 'expected')
       const rt = await getRuntime()
       let report = await rt.doctor()
       const fixes = fixableFindings(report)
-      const ids = fixes.map((f) => f.id)
-      const change = fixCommand(DOCK_SETTINGS.filter((s) => ids.includes(`settings.${s.id}`)))
+      const { ids, change } = settingsFixes(fixes)
+      const view = (applied: boolean): FixResponse => {
+        const hidden = hideFindings(report, homeHider(rt.paths.home))
+        return {
+          status: hidden.status,
+          findings: hidden.findings,
+          fixes: fixes.map((f) => ({ id: f.id, change, applied })),
+        }
+      }
+      if (confirm && expected && JSON.stringify(expected) !== JSON.stringify(fixes.length ? [change] : []))
+        throw new HttpError(
+          409,
+          'the settings changed since the preview; check the new change, then apply again',
+          'changed',
+          view(false),
+        )
       const applied = confirm && fixes.length > 0
       if (applied) {
         await rt.fixSettings(ids)
         report = await rt.doctor()
       }
-      const hidden = hideFindings(report, homeHider(rt.paths.home))
-      return {
-        status: hidden.status,
-        findings: hidden.findings,
-        fixes: fixes.map((f) => ({ id: f.id, change, applied })),
-      }
+      return view(applied)
     },
+  }
+
+  const icon = (sub: string) => /^\/api\/icon\/(.+)\.png$/.exec(sub)
+  /** The methods a path answers to: GET and HEAD for the page and the reads, POST for the writes, none elsewhere. */
+  const allowedMethods = (sub: string): string[] => {
+    if (['/', '/index.html', '/api/health', '/api/session', '/api/state'].includes(sub) || icon(sub))
+      return ['GET', 'HEAD']
+    return Object.hasOwn(routes, sub) ? ['POST'] : []
   }
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
@@ -358,8 +426,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       const host = (req.headers.host ?? '').toLowerCase()
       if (!allowed.has(host)) throw new HttpError(403, 'host not allowed')
       const method = req.method ?? 'GET'
+      const methods = allowedMethods(sub)
+      if (!methods.length) throw new HttpError(404, 'not found')
+      if (!methods.includes(method))
+        throw new HttpError(405, `use ${methods.join(' or ')}`, undefined, undefined, {
+          allow: methods.join(', '),
+        })
+      // HEAD gets the headers a GET would carry and skips the work behind the body (rendering, reading the desk,
+      // extracting an icon), so it only says that the route exists. Node sends no body for HEAD in any case.
+      const head = method === 'HEAD'
 
-      if (method === 'GET' || method === 'HEAD') {
+      if (method !== 'POST') {
         if (sub === '/' || sub === '/index.html') {
           const nonce = randomBytes(16).toString('base64')
           res.writeHead(200, {
@@ -378,9 +455,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               "frame-ancestors 'self'",
             ].join('; '),
           })
-          res.end(
-            method === 'HEAD' ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme }),
-          )
+          res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme }))
           return true
         }
         if (sub === '/api/health') {
@@ -395,44 +470,42 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return true
         }
         if (sub === '/api/state') {
-          send(res, 200, await buildState(await getRuntime(), { version, readOnly }))
+          send(res, 200, head ? {} : await buildState(await getRuntime(), { version, readOnly }))
           return true
         }
         // App icons for the Desk view: /api/icon/<bundle id>.png.
-        const icon = /^\/api\/icon\/(.+)\.png$/.exec(sub)
-        if (icon) {
-          const bundleId = icon[1] ?? ''
-          if (!BUNDLE_ID.test(bundleId)) throw new HttpError(400, 'not a bundle id')
-          const png = await (await getRuntime()).appIcon(bundleId)
-          if (!png) throw new HttpError(404, 'no app with that bundle id')
-          // The browser asks again each time and gets 304 while the icon is the same, so an updated app shows its
-          // new icon at once.
-          const etag = `"${createHash('sha256').update(png).digest('base64url').slice(0, 22)}"`
-          const headers = {
-            etag,
-            'cache-control': 'private, no-cache',
-            'x-content-type-options': 'nosniff',
-          }
-          if (req.headers['if-none-match'] === etag) {
-            res.writeHead(304, headers)
-            res.end()
-            return true
-          }
-          res.writeHead(200, {
-            ...headers,
-            'content-type': 'image/png',
-            'content-length': String(png.byteLength),
-          })
-          res.end(method === 'HEAD' ? undefined : png)
+        const bundleId = icon(sub)?.[1] ?? ''
+        if (!BUNDLE_ID.test(bundleId)) throw new HttpError(400, 'not a bundle id')
+        const headers = {
+          'cache-control': 'private, no-cache',
+          'x-content-type-options': 'nosniff',
+        }
+        if (head) {
+          res.writeHead(200, { ...headers, 'content-type': 'image/png' })
+          res.end()
           return true
         }
-        if (Object.hasOwn(routes, sub)) throw new HttpError(405, 'use POST')
-        throw new HttpError(404, 'not found')
+        const png = await (await getRuntime()).appIcon(bundleId)
+        if (!png) throw new HttpError(404, 'no app with that bundle id')
+        // The browser asks again each time and gets 304 while the icon is the same, so an updated app shows its
+        // new icon at once.
+        const etag = `"${createHash('sha256').update(png).digest('base64url').slice(0, 22)}"`
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ...headers, etag })
+          res.end()
+          return true
+        }
+        res.writeHead(200, {
+          ...headers,
+          etag,
+          'content-type': 'image/png',
+          'content-length': String(png.byteLength),
+        })
+        res.end(png)
+        return true
       }
 
-      if (method !== 'POST') throw new HttpError(405, 'method not allowed')
-      const route = Object.hasOwn(routes, sub) ? routes[sub] : undefined
-      if (!route) throw new HttpError(404, 'not found')
+      const route = routes[sub]!
       const origin = req.headers.origin
       if (!origin || origin.toLowerCase() !== `http://${host}`) throw new HttpError(403, 'origin not allowed')
       const given = req.headers[TOKEN_HEADER]
@@ -452,16 +525,21 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
         res.end()
         return true
       }
+      // Error messages can name files under HOME (`no layout at /Users/…`); the page shows `~` instead.
       if (err instanceof HttpError) {
-        const body: Record<string, unknown> = { error: err.message }
+        const body: Record<string, unknown> = { error: hideHomes(err.message) }
         if (err.code) body.code = err.code
         if (err.data !== undefined) body.data = err.data
-        send(res, err.status, body, err.status === 413 ? { connection: 'close' } : {})
+        send(res, err.status, body, {
+          ...err.headers,
+          ...(err.status === 413 ? { connection: 'close' } : {}),
+        })
         if (err.status === 413) req.resume()
       } else if (err instanceof UserError) {
-        send(res, 400, err.code ? { error: err.message, code: err.code } : { error: err.message })
+        const error = hideHomes(err.message)
+        send(res, 400, err.code ? { error, code: err.code } : { error })
       } else {
-        send(res, 500, { error: message(err) || 'internal error' })
+        send(res, 500, { error: hideHomes(message(err)) || 'internal error' })
       }
       return true
     }

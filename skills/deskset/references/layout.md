@@ -9,17 +9,20 @@
 | `ok` | a window of the app is on that Desktop | nothing |
 | `open` | `apply` will open it there | run `deskset apply` |
 | `misplaced` | the app has a window on another Desktop (`foundOn`) and deskset will not move it | drag the window there in Mission Control, or quit the app and run `apply` |
+| `needs-new-window` | the app has windows, but other Placements already count all of them, and `apply` cannot make an extra window of a plain app; `apply` leaves it and it is not a failure | go to that Desktop and open another window of the app by hand (for example ⌘N) |
 | `display-missing` | that Display is not connected | connect it, or ignore |
 | `desktop-missing` | the Display has fewer Desktops than the layout | add Desktops in Mission Control (Ctrl+↑, then +); deskset cannot create them |
 
 A Desktop's `others` lists apps open there that none of its Placements names (not counting `ignore`); use it to tell the user what differs from the real desk.
 
-After `apply`, `open` becomes `opened`, `timeout` (no window within 15 s: the app may be slow or showing a dialog) or `failed` (with `error`).
+After `apply`, `open` becomes `opened`, `timeout` (no window within 15 s: the app may be slow or showing a dialog) or `failed` (with `error`). The other statuses stay as they were.
+
+Only one Apply runs at a time (CLI, Panel, hotkey and login item alike). A second one fails at once with code `apply-running`: tell the user an Apply is already running and to wait for it to finish; do not retry in a loop.
 
 ## Rules Apply follows
 
 - A Placement is satisfied by any window of the same app (bundle id) on that Desktop; several Placements of one app on one Desktop match by count.
-- Browsers (Chrome, Safari, Arc, Edge) and Placements with `url` always get a new window, so one browser can sit on several Desktops.
+- Browsers (Chrome, Safari, Edge) and Placements with `url` always get a new window, so one browser can sit on several Desktops. Arc is treated as a plain app.
 - A newly opened window fills the screen only when its Desktop has a single Placement.
 - Apply returns every Display to the Desktop it started on and posts a notification.
 

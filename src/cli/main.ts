@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Entry point: parse, dispatch, map errors to exit codes and the --json error envelope.
 import { readFileSync, realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { RuntimeDeps } from '../runtime.ts'
 import type { Ctx, Io } from './commands.ts'
@@ -52,19 +51,15 @@ function nodeTooOld(): boolean {
   return maj < MIN_NODE[0]! || (maj === MIN_NODE[0] && min < MIN_NODE[1]!)
 }
 
-function packageVersion(): string {
-  let dir = dirname(fileURLToPath(import.meta.url))
-  for (;;) {
-    try {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
-        name?: string
-        version?: string
-      }
-      if (pkg.name === 'deskset') return pkg.version ?? 'unknown'
-    } catch {}
-    const up = dirname(dir)
-    if (up === dir) return 'unknown'
-    dir = up
+async function packageVersion(): Promise<string> {
+  try {
+    const { packageFile } = await import('../macos/package-root.ts')
+    return (
+      (JSON.parse(readFileSync(packageFile('package.json'), 'utf8')) as { version?: string }).version ??
+      'unknown'
+    )
+  } catch {
+    return 'unknown'
   }
 }
 
@@ -72,7 +67,7 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
   const io = opts.io ?? { out: (s: string) => console.log(s), err: (s: string) => console.error(s) }
   const [first, ...rest] = argv
   if (first === '-v' || first === '--version' || first === 'version') {
-    io.out(packageVersion())
+    io.out(await packageVersion())
     return 0
   }
   if (first === undefined || first === '-h' || first === '--help' || first === 'help') {

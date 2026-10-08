@@ -4,6 +4,7 @@ import { AT_LOGIN_TIMINGS, type AtLoginTimings, waitForReady } from './core/at-l
 import { type DoctorReport, runDoctor } from './core/doctor.ts'
 import { execCommand } from './core/exec.ts'
 import { type LayoutRead, readLayout, requireLayout, writeLayout } from './core/layout.ts'
+import { withApplyLock } from './core/lock.ts'
 import { type Env, type Paths, resolvePaths } from './core/paths.ts'
 import { plan } from './core/plan.ts'
 import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './core/settings.ts'
@@ -60,11 +61,9 @@ export interface SnapshotPlan {
 
 export interface Runtime {
   paths: Paths
-  env: Env
-  driver: DeskDriver
-  hammerspoon: HammerspoonProbe
   readLayout(): Promise<LayoutRead>
   status(): Promise<StatusResult>
+  /** Throws `apply-running` while another Apply (any process) holds the lock in `paths.cacheDir`. */
   apply(opts?: { atLogin?: boolean }): Promise<ApplyRun>
   planSnapshot(): Promise<SnapshotPlan>
   writeSnapshot(p: SnapshotPlan): Promise<void>
@@ -90,9 +89,6 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
 
   return {
     paths,
-    env,
-    driver,
-    hammerspoon,
     readLayout: load,
 
     async status() {
@@ -102,20 +98,23 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
 
     async apply(opts = {}) {
       const layout = requireLayout(await load())
-      let missingDisplays: string[] | undefined
-      if (opts.atLogin)
-        ({ missingDisplays } = await waitForReady(
-          layout,
-          hammerspoon,
-          () => driver.readState(),
+      // The login wait is inside the lock, so the hotkey cannot start a second Apply meanwhile.
+      return withApplyLock(paths.cacheDir, async () => {
+        let missingDisplays: string[] | undefined
+        if (opts.atLogin)
+          ({ missingDisplays } = await waitForReady(
+            layout,
+            hammerspoon,
+            () => driver.readState(),
+            clock,
+            deps.atLogin ?? AT_LOGIN_TIMINGS,
+          ))
+        const result = await apply(layout, driver, {
           clock,
-          deps.atLogin ?? AT_LOGIN_TIMINGS,
-        ))
-      const result = await apply(layout, driver, {
-        clock,
-        ...(deps.timings ? { timings: deps.timings } : {}),
+          ...(deps.timings ? { timings: deps.timings } : {}),
+        })
+        return { layoutPath: paths.layoutFile, result, ...(missingDisplays ? { missingDisplays } : {}) }
       })
-      return { layoutPath: paths.layoutFile, result, ...(missingDisplays ? { missingDisplays } : {}) }
     },
 
     async planSnapshot() {

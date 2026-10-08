@@ -12,7 +12,7 @@ import { waitForReady } from './at-login.ts'
 import { type DoctorInput, fixableFindings, runDoctor } from './doctor.ts'
 import { UserError } from './errors.ts'
 import type { LayoutRead } from './layout.ts'
-import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './settings.ts'
+import { DOCK_SETTINGS, disableDockSettings, readDockSetting, settingsFixes } from './settings.ts'
 import type { Layout } from './types.ts'
 
 const layout: Layout = {
@@ -58,7 +58,7 @@ describe('doctor', () => {
     ])
   })
 
-  it('stops at the first Hammerspoon problem and skips the Display checks', async () => {
+  it('stops at the first Hammerspoon problem but still checks the Displays', async () => {
     for (const [over, id] of [
       [{ installed: false }, 'hammerspoon.installed'],
       [{ running: false }, 'hammerspoon.running'],
@@ -70,11 +70,41 @@ describe('doctor', () => {
       const hs = r.findings.filter((f) => f.id.startsWith('hammerspoon'))
       assert.deepEqual(ids(hs), [`fail ${id}`])
       assert.ok(hs[0]!.fix, 'says what to do')
-      assert.equal(
-        r.findings.some((f) => f.id.startsWith('display')),
-        false,
+      assert.deepEqual(
+        r.findings.filter((f) => f.id.startsWith('display')).map((f) => f.id),
+        ['display.A', 'display.B'],
       )
     }
+  })
+
+  it('turns a Hammerspoon or install probe that throws into a Finding instead of failing', async () => {
+    const boom = async (): Promise<never> => {
+      throw new Error('hs timed out')
+    }
+    const ax = await runDoctor(input({ hammerspoon: { ...fakeHammerspoon(), accessibility: boom } }))
+    const f = ax.findings.find((x) => x.id === 'hammerspoon.accessibility')!
+    assert.equal(f.level, 'fail')
+    assert.match(f.message, /could not check .*Accessibility.*hs timed out/)
+    assert.match(f.fix!, /Privacy & Security > Accessibility/)
+    const ipc = await runDoctor(input({ hammerspoon: { ...fakeHammerspoon(), ipc: boom } }))
+    assert.match(ipc.findings.find((x) => x.id === 'hammerspoon.ipc')!.message, /hs timed out/)
+
+    const inst = await runDoctor(input({ install: { ...fakeInstall(), launchAgent: boom } }))
+    const la = inst.findings.find((x) => x.id === 'install.launch-agent')!
+    assert.equal(la.level, 'warn')
+    assert.match(la.message, /could not check the login LaunchAgent: hs timed out/)
+    assert.match(la.fix!, /deskset install/)
+    assert.equal(inst.findings.find((x) => x.id === 'install.init-lua')!.level, 'ok')
+  })
+
+  it('warns with the next step when a Mission Control setting cannot be read', async () => {
+    const run = async () => ({ code: -1, stdout: '', stderr: 'timed out after 30 s' })
+    const r = await runDoctor(input({ dockSetting: (s) => readDockSetting(run, s) }))
+    const f = r.findings.find((x) => x.id === 'settings.mru-spaces')!
+    assert.equal(f.level, 'warn')
+    assert.match(f.message, /could not read .*mru-spaces.*timed out after 30 s/)
+    assert.match(f.fix!, /System Settings > Desktop & Dock > Mission Control/)
+    assert.equal(f.fixable, undefined)
   })
 
   it('warns about a missing layout and fails an invalid one', async () => {
@@ -85,7 +115,9 @@ describe('doctor', () => {
     const invalid: LayoutRead = { status: 'invalid', path: '/cfg/layout.json', errors: ['displays: bad'] }
     const r2 = await runDoctor(input({ layout: invalid }))
     assert.equal(r2.status, 'fail')
-    assert.match(r2.findings.find((f) => f.id === 'layout')!.message, /displays: bad/)
+    const bad = r2.findings.find((f) => f.id === 'layout')!
+    assert.equal(bad.message, '/cfg/layout.json is not a valid layout:\n  displays: bad')
+    assert.match(bad.fix!, /deskset snapshot/)
   })
 
   it('warns when a Display is not connected or has too few Desktops', async () => {
@@ -128,12 +160,32 @@ describe('doctor', () => {
 
 describe('Mission Control settings', () => {
   const mru = DOCK_SETTINGS[0]!
-  const other = { ...mru, key: 'other-key' }
+  const other = { ...mru, id: 'other-key' }
 
   it('treats an absent key as on and reads 0 as off', async () => {
     assert.equal(await readDockSetting(fakeDefaults(undefined), mru), true)
     assert.equal(await readDockSetting(fakeDefaults(true), mru), true)
     assert.equal(await readDockSetting(fakeDefaults(false), mru), false)
+  })
+
+  it('does not read a failed `defaults read` as on', async () => {
+    for (const r of [
+      { code: -1, stdout: '', stderr: 'timed out after 30 s' },
+      { code: 1, stdout: '', stderr: 'some other error' },
+    ])
+      await assert.rejects(
+        readDockSetting(async () => r, mru),
+        /defaults read com.apple.dock mru-spaces` failed/,
+      )
+  })
+
+  it('builds the --fix plan from the fixable Findings', async () => {
+    const r = await runDoctor(input({ dockSetting: async () => true }))
+    assert.deepEqual(settingsFixes(fixableFindings(r)), {
+      ids: ['settings.mru-spaces'],
+      change: 'defaults write com.apple.dock mru-spaces -bool false && killall Dock',
+    })
+    assert.deepEqual(settingsFixes([]).ids, [])
   })
 
   it('writes false for each setting and then restarts the Dock once', async () => {

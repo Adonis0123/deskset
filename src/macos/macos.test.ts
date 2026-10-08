@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
-import { openArgs } from './driver.ts'
-import { luaString } from './hammerspoon.ts'
+import { UserError } from '../core/errors.ts'
+import { readDesk } from './desk-read.ts'
+import { openArgs, safari } from './driver.ts'
+import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
+import { nativeBinary, runFile } from './native.ts'
+
+async function withTemp(fn: (dir: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), 'deskset-macos-'))
+  try {
+    await fn(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+/** An executable shell script standing in for a real tool. */
+async function stub(dir: string, name: string, body: string): Promise<string> {
+  const path = join(dir, name)
+  await writeFile(path, `#!/bin/sh\n${body}\n`)
+  await chmod(path, 0o755)
+  return path
+}
 
 describe('openArgs', () => {
   it('opens a new Chrome window, with or without a URL', () => {
@@ -92,7 +112,7 @@ describe('install and uninstall', () => {
         install({ yes: true, env, reload: noReload }),
         /not written by deskset.*move it aside/,
       )
-      await assert.rejects(uninstall({ env }), /not written by deskset/)
+      await assert.rejects(uninstall({ env, reload: noReload }), /not written by deskset/)
       assert.equal(await readFile(lua(home), 'utf8'), '-- my own config\n')
     })
   })
@@ -101,13 +121,76 @@ describe('install and uninstall', () => {
     await withHome(async (home) => {
       const env = { HOME: home }
       await install({ yes: true, env, reload: noReload })
-      const r = await uninstall({ env })
+      const r = await uninstall({ env, reload: noReload })
       assert.deepEqual(
         r.changes.map((c) => c.action),
         ['remove', 'remove'],
       )
       assert.equal(await createInstallProbe(env).initLua(), 'missing')
       assert.equal(await createInstallProbe(env).launchAgent(), 'missing')
+    })
+  })
+
+  it('reports whether Hammerspoon reloaded, and does not reload when init.lua did not change', async () => {
+    await withHome(async (home) => {
+      const env = { HOME: home }
+      const first = await install({
+        yes: true,
+        env,
+        reload: () => Promise.reject(new Error('no hs.ipc yet')),
+      })
+      assert.equal(first.reloaded, false)
+      let reloads = 0
+      const counted = async () => {
+        reloads++
+      }
+      await writeFile(lua(home), `-- ${MARKER} old\n`)
+      assert.equal((await install({ yes: true, env, reload: counted })).reloaded, true)
+      const again = await install({ yes: true, env, reload: counted })
+      assert.equal(again.applied, false)
+      assert.equal(again.reloaded, undefined)
+      assert.equal(reloads, 1)
+    })
+  })
+
+  it('uninstall reads each file once, reloads Hammerspoon after removing init.lua and says whether it worked', async () => {
+    await withHome(async (home) => {
+      const env = { HOME: home }
+      await install({ yes: true, env, reload: noReload })
+      const gone = await uninstall({ env, reload: () => Promise.reject(new Error('not running')) })
+      assert.equal(gone.applied, true)
+      assert.equal(gone.reloaded, false)
+      let reloads = 0
+      const nothing = await uninstall({
+        env,
+        reload: async () => {
+          reloads++
+        },
+      })
+      assert.equal(nothing.applied, false)
+      assert.equal(nothing.reloaded, undefined)
+      assert.equal(reloads, 0)
+    })
+  })
+
+  it('reads back a recorded Node path that needed escaping in Lua and XML', async () => {
+    await withHome(async (home) => {
+      const env = { HOME: home }
+      await install({ yes: true, env, reload: noReload })
+      // A Node binary whose path has characters both formats escape.
+      const odd = join(home, 'n"o\\de & <x>')
+      await writeFile(odd, '')
+      const xml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      const initLua = await readFile(lua(home), 'utf8')
+      await writeFile(lua(home), initLua.replace(/^ {2}node = ".*",$/m, `  node = ${luaString(odd)},`))
+      const plist = await readFile(agent(home), 'utf8')
+      await writeFile(
+        agent(home),
+        plist.replace(`<string>${xml(process.execPath)}</string>`, `<string>${xml(odd)}</string>`),
+      )
+      const probe = createInstallProbe(env)
+      assert.equal(await probe.initLua(), 'installed')
+      assert.equal(await probe.launchAgent(), 'installed')
     })
   })
 })
@@ -130,5 +213,123 @@ describe('install state does not depend on the caller', () => {
       if (argv1) process.argv[1] = argv1
       await rm(home, { recursive: true, force: true })
     }
+  })
+})
+
+describe('native helpers', () => {
+  it('builds a helper once for concurrent callers, in a temp file of its own', async () => {
+    await withTemp(async (dir) => {
+      const env = { HOME: dir, XDG_CACHE_HOME: join(dir, 'cache') }
+      const outputs: string[] = []
+      const compile = async (_source: string, output: string) => {
+        outputs.push(output)
+        await new Promise((r) => setTimeout(r, 30))
+        await writeFile(output, 'binary')
+      }
+      const got = await Promise.all(Array.from({ length: 5 }, () => nativeBinary(env, 'desk-read', compile)))
+      assert.equal(outputs.length, 1)
+      assert.equal(new Set(got).size, 1)
+      assert.match(outputs[0]!, /desk-read-[0-9a-f]{12}\.\d+-[0-9a-f]{8}\.tmp$/)
+      assert.deepEqual(await readdir(join(dir, 'cache', 'deskset')), [got[0]!.split('/').pop()])
+      assert.equal(await nativeBinary(env, 'desk-read', compile), got[0])
+      assert.equal(outputs.length, 1)
+    })
+  })
+
+  it('reports a failed build with what to do, leaves no temp file, and tries again next time', async () => {
+    await withTemp(async (dir) => {
+      const env = { HOME: dir, XDG_CACHE_HOME: join(dir, 'cache') }
+      let calls = 0
+      const broken = async (_source: string, output: string) => {
+        calls++
+        await writeFile(output, 'half')
+        throw new Error('error: no such module')
+      }
+      await assert.rejects(nativeBinary(env, 'desk-read', broken), (err: unknown) => {
+        assert.ok(err instanceof UserError)
+        assert.equal(err.code, 'swiftc')
+        assert.match(err.message, /xcode-select --install/)
+        return true
+      })
+      assert.deepEqual(await readdir(join(dir, 'cache', 'deskset')), [])
+      await assert.rejects(nativeBinary(env, 'desk-read', broken))
+      assert.equal(calls, 2)
+    })
+  })
+
+  it('runFile says when a program timed out', async () => {
+    await assert.rejects(runFile('sleep', ['5'], 100), /sleep did not finish within 0\.1 s/)
+  })
+})
+
+describe('readDesk', () => {
+  const env = { HOME: '/h' }
+  const isDeskRead = (err: unknown) =>
+    err instanceof UserError && err.code === 'desk-read' && /run the command again/.test(err.message)
+
+  it('turns a crash, a timeout or output that is not a desk into a desk-read error with a next step', async () => {
+    await assert.rejects(
+      readDesk(env, { run: () => Promise.reject(new Error('desk-read did not finish within 10 s')) }),
+      isDeskRead,
+    )
+    await assert.rejects(readDesk(env, { run: async () => Buffer.from('Segmentation fault') }), isDeskRead)
+    await assert.rejects(readDesk(env, { run: async () => Buffer.from('{"screens":[]}') }), isDeskRead)
+  })
+
+  it('passes a build error through unchanged and returns a valid desk', async () => {
+    const swiftc = new UserError('could not build desk-read', { code: 'swiftc' })
+    await assert.rejects(readDesk(env, { run: () => Promise.reject(swiftc) }), (err) => err === swiftc)
+    assert.deepEqual(await readDesk(env, { run: async () => Buffer.from('{"displays":[]}') }), {
+      displays: [],
+    })
+  })
+})
+
+describe('hsError', () => {
+  it('tells a Lua error in deskset.lua apart from Hammerspoon not answering', () => {
+    const lua = hsError(
+      65,
+      '...deskset.lua:42: attempt to index a nil value\nstack traceback:',
+      'Command failed',
+    )
+    assert.equal(lua.code, 'hammerspoon-lua')
+    assert.match(lua.message, /deskset\.lua:42: attempt to index a nil value\)/)
+    assert.match(lua.message, /deskset install.*report/)
+    const ipc = hsError(
+      69,
+      "error: can't access Hammerspoon message port Hammerspoon; is it running with the ipc module loaded?\n",
+      'x',
+    )
+    assert.equal(ipc.code, 'hammerspoon-ipc')
+    assert.match(ipc.message, /did not answer \(error: can't access/)
+    assert.equal(hsError(null, '', 'Command failed: hs (timed out)').code, 'hammerspoon-ipc')
+  })
+})
+
+describe('Safari', () => {
+  it('times out with a pointer to the Automation permission instead of waiting for ever', async () => {
+    await withTemp(async (dir) => {
+      const osascript = await stub(dir, 'osascript', 'sleep 5')
+      await assert.rejects(
+        safari('make new document', 200, osascript),
+        /did not answer within 0\.2 s.*Privacy & Security > Automation/,
+      )
+    })
+  })
+
+  it('points at the Automation permission when macOS refused, and passes other errors through', async () => {
+    await withTemp(async (dir) => {
+      const denied = await stub(
+        dir,
+        'denied',
+        'echo "execution error: Not authorized to send Apple events to Safari. (-1743)" >&2; exit 1',
+      )
+      await assert.rejects(safari('make new document', 5000, denied), /-1743\).*Automation/)
+      const other = await stub(dir, 'other', 'echo "syntax error" >&2; exit 1')
+      await assert.rejects(safari('make new document', 5000, other), (err: Error) => {
+        assert.equal(err.message, 'Safari: syntax error')
+        return true
+      })
+    })
   })
 })

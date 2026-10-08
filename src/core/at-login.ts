@@ -18,9 +18,9 @@ export interface ReadyResult {
 }
 
 /**
- * Waits for Hammerspoon's IPC, then for every Display in the Layout that is not the built-in one. A Display the
- * Layout lists but the desk does not show cannot be told apart from a closed built-in screen, so it is waited for
- * too, at most `displaysMs`. Throws only when Hammerspoon never answers.
+ * Waits for Hammerspoon's IPC, then for every Display in the Layout, at most `displaysMs`. A missing Display is
+ * waited for even when it is the built-in screen with the lid closed, which never appears: the desk does not show
+ * a missing Display, so the two cannot be told apart. Throws only when Hammerspoon never answers.
  */
 export async function waitForReady(
   layout: Layout,

@@ -1,5 +1,6 @@
 // App icons for the Panel, drawn by native/app-icon.swift and kept as PNG files in the cache directory. A cached
 // icon is named after the app's modification time, so an app that was updated gets its icon drawn again.
+import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Env } from '../core/paths.ts'
@@ -70,14 +71,23 @@ export function createIconSource(
       return undefined
     }
     if (png.length === 0) return undefined
-    await mkdir(dir, { recursive: true })
-    const tmp = `${file}.${process.pid}.tmp`
-    await writeFile(tmp, png)
-    await rename(tmp, file)
-    // Older icons of this app, including ones cached before icons carried a time.
-    for (const old of await readdir(dir))
-      if (old !== name && (old === `${prefix}.png` || (old.startsWith(`${prefix}-`) && old.endsWith('.png'))))
-        await rm(join(dir, old), { force: true })
+    // The icon is served even when it cannot be cached; the next request just draws it again. Each request writes
+    // its own temp file, so two requests for one app never rename the same file.
+    const tmp = `${file}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`
+    try {
+      await mkdir(dir, { recursive: true })
+      await writeFile(tmp, png)
+      await rename(tmp, file)
+      // Older icons of this app, including ones cached before icons carried a time.
+      for (const old of await readdir(dir))
+        if (
+          old !== name &&
+          (old === `${prefix}.png` || (old.startsWith(`${prefix}-`) && old.endsWith('.png')))
+        )
+          await rm(join(dir, old), { force: true })
+    } catch {
+      await rm(tmp, { force: true }).catch(() => undefined)
+    }
     return png
   }
 }

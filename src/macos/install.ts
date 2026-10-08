@@ -8,7 +8,7 @@ import { UserError } from '../core/errors.ts'
 import { writeFileAtomic } from '../core/fs-safe.ts'
 import { type Env, tildify } from '../core/paths.ts'
 import type { InstallChange, InstallProbe, InstallResult, InstallState } from '../core/types.ts'
-import { hsEval, luaString } from './hammerspoon.ts'
+import { createHammerspoonProbe, hsEval, luaString } from './hammerspoon.ts'
 import { packageFile } from './package-root.ts'
 
 export const MARKER = 'deskset:managed'
@@ -29,9 +29,16 @@ function cliEntry(): string {
   return existsSync(source) ? source : packageFile('dist', 'src', 'cli', 'main.js')
 }
 
-/** The Node binary an installed file records, so a check run under another Node does not call it outdated. */
+/**
+ * The Node binary an installed file records, so a check run under another Node does not call it outdated. The text
+ * is unescaped (Lua string in init.lua, XML in the plist) before it is used as a path.
+ */
 function recordedNode(text: string): string | undefined {
-  return (/^ {2}node = "(.*)",$/m.exec(text) ?? /<array>\s*<string>([^<]+)<\/string>/.exec(text))?.[1]
+  const lua = /^ {2}node = "(.*)",$/m.exec(text)?.[1]
+  if (lua !== undefined)
+    return lua.replace(/\\(.)/g, (_, ch: string) => (ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch))
+  const xml = /<array>\s*<string>([^<]+)<\/string>/.exec(text)?.[1]
+  return xml?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
 function targets(
@@ -122,8 +129,26 @@ function refuse(path: string, home: string, verb: string): UserError {
 export interface InstallOptions {
   yes: boolean
   env: Env
-  /** Reloads Hammerspoon's config after writing; tests pass a no-op. */
-  reload?: () => Promise<void>
+  /** Reloads Hammerspoon's config; rejects when it could not. Tests pass a fake. */
+  reload?: () => Promise<unknown>
+}
+
+/**
+ * Asks Hammerspoon to reload its config, so the hotkey appears or goes away without restarting it. Reports false
+ * when it could not: before the first install init.lua does not load `hs.ipc`, so `hs` cannot connect. When
+ * Hammerspoon is not running, `hs` is not called (it would ask whether to launch Hammerspoon).
+ */
+async function reloadHammerspoon(env: Env, reload?: () => Promise<unknown>): Promise<boolean> {
+  const run =
+    reload ??
+    (async () => {
+      if (!createHammerspoonProbe(env).running()) throw new Error('Hammerspoon is not running')
+      return hsEval(env, 'hs.timer.doAfter(0.2, hs.reload) return "ok"')
+    })
+  return run().then(
+    () => true,
+    () => false,
+  )
 }
 
 export async function install(opts: InstallOptions): Promise<InstallResult> {
@@ -148,26 +173,30 @@ export async function install(opts: InstallOptions): Promise<InstallResult> {
   }
   // Load the new init.lua now so the hotkey works without restarting Hammerspoon. The LaunchAgent is not loaded:
   // that would run Apply right away; launchd picks it up at the next login.
-  const reload =
-    opts.reload ??
-    (async () => {
-      await hsEval(opts.env, 'hs.timer.doAfter(0.2, hs.reload) return "ok"').catch(() => undefined)
-    })
-  await reload()
-  return { applied: true, changes }
+  if (changes[0]!.action === 'unchanged') return { applied: true, changes }
+  return { applied: true, changes, reloaded: await reloadHammerspoon(opts.env, opts.reload) }
 }
 
-export async function uninstall(opts: { env: Env }): Promise<InstallResult> {
+export async function uninstall(opts: {
+  env: Env
+  /** Reloads Hammerspoon's config; rejects when it could not. Tests pass a fake. */
+  reload?: () => Promise<unknown>
+}): Promise<InstallResult> {
   const home = opts.env.HOME || homedir()
   const t = targets(opts.env)
   const changes: InstallChange[] = []
+  const states = new Map<Which, InstallState>()
   for (const which of ['initLua', 'launchAgent'] as const) {
     const target = t[which]
     const state = await stateOf(opts.env, which)
     if (state === 'unmarked') throw refuse(target.path, home, 'remove')
+    states.set(which, state)
     changes.push({ path: tildify(target.path, home), action: state === 'missing' ? 'unchanged' : 'remove' })
   }
   for (const which of ['initLua', 'launchAgent'] as const)
-    if ((await stateOf(opts.env, which)) !== 'missing') await rm(t[which].path)
-  return { applied: changes.some((c) => c.action === 'remove'), changes }
+    if (states.get(which) !== 'missing') await rm(t[which].path, { force: true })
+  const applied = changes.some((c) => c.action === 'remove')
+  // Without init.lua a reload drops the hotkey; the LaunchAgent is simply not started at the next login.
+  if (states.get('initLua') === 'missing') return { applied, changes }
+  return { applied, changes, reloaded: await reloadHammerspoon(opts.env, opts.reload) }
 }

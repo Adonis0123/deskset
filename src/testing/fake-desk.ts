@@ -21,17 +21,20 @@ export interface FakeDisplay {
   frame?: DisplayFrame
   /** Space ids and windows of each Desktop, in Mission Control order. */
   desktops: { spaceId: number; windows: DeskWindow[] }[]
-  /** 0-based index of the current Desktop. */
+  /** Space ids of full-screen apps, to the right of the Desktops; `readState` does not list them. */
+  fullScreen?: number[]
+  /** 0-based index of the current Space: the Desktops first, then `fullScreen`. */
   current?: number
 }
 
 /**
  * What happens after `open`: a number is how many `readState` calls later a window appears on the focused Display's
- * current Desktop; `never` opens nothing; `fail` makes `open` throw; a function decides per Placement.
+ * current Desktop; `never` opens nothing; `fail` makes `open` throw.
  */
 export type OpenBehavior = number | 'never' | 'fail'
 
 export interface FakeDeskOptions {
+  /** One behaviour for every `open`, or a function that picks one per Placement. */
   onOpen?: OpenBehavior | ((p: Placement) => OpenBehavior)
   /** Uuids whose Ctrl+←/→ does nothing. */
   stuck?: string[]
@@ -58,6 +61,7 @@ export class FakeDesk implements DeskDriver {
       name: d.uuid,
       builtIn: false,
       current: 0,
+      fullScreen: [],
       ...d,
       desktops: d.desktops.map((desk) => ({ ...desk, windows: [...desk.windows] })),
     }))
@@ -70,7 +74,7 @@ export class FakeDesk implements DeskDriver {
     return d
   }
 
-  /** 1-based number of the Display's current Desktop. */
+  /** 1-based number of the Display's current Desktop (past the Desktops: a full-screen Space). */
   currentDesktop(uuid: string): number {
     return this.display(uuid).current + 1
   }
@@ -78,7 +82,8 @@ export class FakeDesk implements DeskDriver {
   async readState(): Promise<DeskState> {
     this.reads++
     for (const p of this.pending.filter((x) => x.at <= this.reads)) {
-      this.display(p.display).desktops[p.desk]!.windows.push(p.window)
+      // A window opened over a full-screen Space is not modelled; it is dropped.
+      this.display(p.display).desktops[p.desk]?.windows.push(p.window)
     }
     this.pending = this.pending.filter((x) => x.at > this.reads)
     return structuredClone({
@@ -87,7 +92,7 @@ export class FakeDesk implements DeskDriver {
         name: d.name,
         builtIn: d.builtIn,
         ...(d.frame ? { frame: d.frame } : {}),
-        currentSpaceId: d.desktops[d.current]!.spaceId,
+        currentSpaceId: d.desktops[d.current]?.spaceId ?? d.fullScreen[d.current - d.desktops.length]!,
         desktops: d.desktops,
       })),
     })
@@ -103,7 +108,8 @@ export class FakeDesk implements DeskDriver {
     this.calls.push(`step ${uuid} ${direction}`)
     if (this.opts.stuck?.includes(uuid)) return
     const d = this.display(uuid)
-    d.current = Math.min(d.desktops.length - 1, Math.max(0, d.current + (direction === 'left' ? -1 : 1)))
+    const last = d.desktops.length + d.fullScreen.length - 1
+    d.current = Math.min(last, Math.max(0, d.current + (direction === 'left' ? -1 : 1)))
   }
 
   async open(placement: Placement): Promise<void> {

@@ -33,6 +33,7 @@ describe('panel i18n', () => {
       'misplaced',
       'display-missing',
       'desktop-missing',
+      'needs-new-window',
       'opened',
       'timeout',
       'failed',
@@ -66,6 +67,7 @@ describe('panel i18n', () => {
       misplaced: 1,
       'desktop-missing': 1,
       'display-missing': 1,
+      'needs-new-window': 1,
     }))
       used.add(p.key)
     for (const p of summaryParts({ ok: 1, opened: 1, timeout: 1, failed: 1 })) used.add(p.key)

@@ -5,7 +5,6 @@ import {
   appHue,
   arrangementMap,
   autoRefresh,
-  canFix,
   desktopCount,
   diffKind,
   displayRows,
@@ -25,7 +24,6 @@ export const LOGIC_FUNCTIONS = [
   appHue,
   arrangementMap,
   autoRefresh,
-  canFix,
   desktopCount,
   diffKind,
   displayRows,
@@ -50,7 +48,8 @@ const MAIN = String.raw`
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const S = {
     state: null, sig: '', loadError: null, loading: false, loadedAt: 0,
-    // busy: 'apply' while Apply runs; applied: the last Apply result, shown in the cards until the next Refresh.
+    // busy: 'apply' while Apply runs. applied: the last Apply result, shown in the cards for KEEP_APPLIED_MS (then
+    // the live comparison returns) or until Refresh or a Snapshot clears it.
     busy: null, applied: null, showPassed: false,
   }
 
@@ -114,7 +113,6 @@ const MAIN = String.raw`
   }
 
   const ICONS = {
-    refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
     play: 'M7 5l12 7-12 7z',
     camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
     wrench: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4z',
@@ -135,6 +133,27 @@ const MAIN = String.raw`
     return svg
   }
   function spinner() { return h('span', { class: 'spin', 'aria-hidden': 'true' }) }
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  // ---------- focus ----------
+  // Renders rebuild their buttons, which drops keyboard focus to the page. Rebuilt controls carry a stable data-focus
+  // key; after a render, focus goes back to the control with the key that had it. A control that is disabled for
+  // now (Apply while it runs) gets focus back on a later render.
+  let pendingFocus = ''
+  function focusKeyOf(el) { return el && el !== document.body && el.getAttribute ? el.getAttribute('data-focus') || '' : '' }
+  function focusLost() { const a = document.activeElement; return !a || a === document.body }
+  function restoreFocus(key) {
+    if (!key) return
+    const el = document.querySelector('[data-focus="' + CSS.escape(key) + '"]')
+    if (el && !el.disabled && el.getClientRects().length) { el.focus({ preventScroll: true }); pendingFocus = '' } else pendingFocus = key
+  }
+  function keepFocus(render) {
+    const key = focusKeyOf(document.activeElement) || pendingFocus
+    render()
+    if (key && focusLost()) restoreFocus(key)
+  }
+  // The viewer moved focus somewhere else: forget the control waiting for it.
+  document.addEventListener('focusin', (e) => { if (focusKeyOf(e.target) !== pendingFocus) pendingFocus = '' })
 
   // ---------- server calls ----------
   // The token is per server process: after deskset ui restarts, the first write gets 403 "bad-token". The page then
@@ -175,8 +194,9 @@ const MAIN = String.raw`
         throw failure(t('err.expired'))
       }
       const msg = (data && data.error) || 'request failed (' + res.status + ')'
-      // 4xx messages are written for people (what is wrong, what to do); 5xx ones are internal, so they get a lead-in.
-      if (res.status >= 500) throw failure(t('err.server', { msg }))
+      // 4xx messages, and 5xx ones with a code (503 busy), are written for people (what is wrong, what to do); other
+      // 5xx ones are internal, so they get a lead-in.
+      if (res.status >= 500 && !(data && data.code)) throw failure(t('err.server', { msg }))
       throw failure(msg.charAt(0).toUpperCase() + msg.slice(1), data && data.code, data && data.data)
     }
   }
@@ -255,7 +275,7 @@ const MAIN = String.raw`
     const out = []
     if (S.loadError && S.state) out.push(h('div', { class: 'banner banner-fail', role: 'alert' },
       h('div', null, h('b', null, t('banner.loadFailed') + ' '), S.loadError.message),
-      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => load() }, t('btn.retry'))))
+      h('button', { class: 'btn btn-sm', type: 'button', 'data-focus': 'retry-banner', onclick: () => load() }, t('btn.retry'))))
     if (BOOT.readOnly) out.push(h('div', { class: 'banner banner-quiet' }, h('div', { class: 'muted small' }, t('banner.readOnly'))))
     if (S.busy === 'apply') out.push(h('div', { class: 'banner banner-busy', role: 'status' }, spinner(), h('div', null, t('busy.apply'))))
     else if (S.applied) {
@@ -274,12 +294,11 @@ const MAIN = String.raw`
     const busy = Boolean(S.busy)
     const view = mainView(S.state, S.loadError, S.loading)
     const applying = S.busy === 'apply'
-    const fixable = S.state.fixable || canFix(S.state.doctor && S.state.doctor.findings)
     setKids(box, [
-      h('button', { id: 'act-apply', class: 'btn btn-primary', type: 'button', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, onclick: runApply },
+      h('button', { id: 'act-apply', class: 'btn btn-primary', type: 'button', 'data-focus': 'apply', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, onclick: runApply },
         applying ? spinner() : icon('play'), applying ? t('act.applying') : t('act.apply')),
-      h('button', { id: 'act-snapshot', class: 'btn', type: 'button', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
-      fixable ? h('button', { id: 'act-fix', class: 'btn', type: 'button', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
+      h('button', { id: 'act-snapshot', class: 'btn', type: 'button', 'data-focus': 'snapshot', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
+      S.state.fixable ? h('button', { id: 'act-fix', class: 'btn', type: 'button', 'data-focus': 'fix', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
     ])
   }
   function renderMeta() {
@@ -327,7 +346,7 @@ const MAIN = String.raw`
     setKids($('findings'), [
       shown.length ? h('ul', { class: 'findings' }, shown.map(findingRow)) : null,
       passed.length ? h('div', { class: issues.length || S.showPassed ? 'more-findings' : null },
-        h('button', { class: 'link-btn', type: 'button', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; renderChecks() } },
+        h('button', { class: 'link-btn', type: 'button', 'data-focus': 'show-passed', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; keepFocus(renderChecks) } },
           S.showPassed ? t('doc.hidePassed') : tn('doc.showPassed', passed.length))) : null,
     ])
   }
@@ -337,7 +356,6 @@ const MAIN = String.raw`
   // Desktop with the app's icon. Window places come from tileRects() and are a sketch, not real frames.
   // One blue-teal wallpaper for every Desktop, shifted slightly per Desktop so neighbours still differ.
   const WALLPAPER_HUES = [192, 204, 184, 212, 196, 188, 208]
-  // ?v=2: icons answered before ETags were cached by browsers for a day; a new URL skips those copies.
   const noIcon = new Set()
   function appTile(app, name, cls) {
     const glyph = () => {
@@ -346,6 +364,7 @@ const MAIN = String.raw`
       return g
     }
     if (noIcon.has(app)) return glyph()
+    // ?v=2: icons answered before ETags were cached by browsers for a day; a new URL skips those copies.
     const img = h('img', { class: cls, alt: '', src: BOOT.basePath + '/api/icon/' + encodeURIComponent(app) + '.png?v=2', draggable: 'false' })
     img.addEventListener('error', () => { noIcon.add(app); img.replaceWith(glyph()) }, { once: true })
     return img
@@ -377,15 +396,19 @@ const MAIN = String.raw`
     // The server's error already says what to do; the generic tip is only for statuses without one.
     const tip = [name + ' · ' + tm(chip), r.error || (chip.tip ? t(chip.tip) : '')].filter(Boolean).join('\n')
     const showState = chip.level !== 'ok'
+    // The visible state is hidden in small windows and on missing Desktops or Displays, so assistive tech always gets
+    // the status from the sr-only text instead. A failed or timed-out window's error is shown under the Desktop
+    // (spaceErrors); any other error (a note on an opened window) is read out here.
+    const shownBelow = r.error && chip.level === 'fail'
     const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'data-app': r.placement.app },
       h('span', { class: 'win-bar', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
       h('span', { class: 'win-body' },
         appTile(r.placement.app, name, 'win-icon'),
         h('span', { class: 'win-name' }, name),
         detail ? h('span', { class: 'win-detail' }, detail) : null,
-        showState ? h('span', { class: 'win-state' }, tm(chip)) : null),
+        showState ? h('span', { class: 'win-state', 'aria-hidden': 'true' }, tm(chip)) : null),
       badge(chip.level),
-      showState ? null : h('span', { class: 'sr-only' }, ' · ' + tm(chip)))
+      h('span', { class: 'sr-only' }, ' · ' + tm(chip) + (r.error && !shownBelow ? ' · ' + r.error : '')))
     el.style.left = rect.x + '%'
     el.style.top = rect.y + '%'
     el.style.width = rect.w + '%'
@@ -400,6 +423,12 @@ const MAIN = String.raw`
       h('span', { class: 'sr-only' }, t('desk.othersTip', { apps: names })),
       others.slice(0, MAX).map((o) => appTile(o.app, o.name, 'dock-icon')),
       others.length > MAX ? h('span', { class: 'dock-more', 'aria-hidden': 'true' }, '+' + (others.length - MAX)) : null)
+  }
+  // What to do about the failed and timed-out windows of a Desktop, as text a keyboard or screen reader reaches.
+  function spaceErrors(placements) {
+    const bad = placements.filter((r) => r.error && statusChip(r).level === 'fail')
+    if (!bad.length) return null
+    return h('ul', { class: 'space-errors' }, bad.map((r) => h('li', null, h('b', null, placementName(r.placement) + ': '), r.error)))
   }
   function desktopThumb(d, desk) {
     const missing = d.connected && desk.spaceId === undefined
@@ -421,7 +450,8 @@ const MAIN = String.raw`
       h('div', { class: 'space-cap' },
         h('b', null, t('desk.desktop', { n: desk.index })),
         current ? h('span', { class: 'chip chip-accent' }, t('desk.current')) : null,
-        n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null))
+        n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null),
+      spaceErrors(desk.placements))
   }
   function displayCard(d) {
     const count = desktopCount(d)
@@ -445,8 +475,8 @@ const MAIN = String.raw`
     const box = h('div', { class: 'arr-box' }, placed.map((d, i) => {
       const r = map.rects[i]
       const main = d.frame.x === 0 && d.frame.y === 0
-      const el = h('button', { class: 'arr-screen' + (main ? ' is-main' : ''), type: 'button', title: d.name + (d.currentDesktop ? ' · ' + t('desk.desktop', { n: d.currentDesktop }) : ''),
-        onclick: () => { const card = document.querySelector('[data-uuid="' + CSS.escape(d.uuid) + '"]'); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' }) } },
+      const el = h('button', { class: 'arr-screen' + (main ? ' is-main' : ''), type: 'button', 'data-focus': 'arr-' + d.uuid, title: d.name + (d.currentDesktop ? ' · ' + t('desk.desktop', { n: d.currentDesktop }) : ''),
+        onclick: () => { const card = document.querySelector('[data-uuid="' + CSS.escape(d.uuid) + '"]'); if (card) card.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' }) } },
         main ? h('span', { class: 'arr-menubar', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'arr-name' }, d.name),
         d.currentDesktop ? h('span', { class: 'arr-desk' }, t('desk.desktop', { n: d.currentDesktop })) : null)
@@ -462,7 +492,7 @@ const MAIN = String.raw`
       h('figcaption', { class: 'small muted' }, t('desk.arrangement')), box)
   }
   function legend() {
-    const item = (level, key) => h('span', { class: 'legend-item win lvl-' + level }, badge(level), t(key))
+    const item = (level, key) => h('span', { class: 'legend-item lvl-' + level }, badge(level), t(key))
     return h('div', { class: 'legend-wrap' },
       h('p', { class: 'desk-intro small muted' }, t('desk.intro')),
       h('div', { class: 'legend small muted' },
@@ -472,11 +502,11 @@ const MAIN = String.raw`
   function stateBlock(cls, title, kids) {
     return h('div', { class: 'empty ' + cls, role: cls === 'empty-fail' ? 'alert' : null }, h('h3', null, title), kids)
   }
-  function retryButton() { return h('button', { class: 'btn', type: 'button', onclick: () => load() }, t('btn.retry')) }
+  function retryButton() { return h('button', { class: 'btn', type: 'button', 'data-focus': 'retry', onclick: () => load() }, t('btn.retry')) }
   function snapshotButton(primary) {
     return BOOT.readOnly
       ? h('p', { class: 'muted' }, t('view.emptyCli'))
-      : h('button', { class: 'btn' + (primary ? ' btn-primary' : ''), type: 'button', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
+      : h('button', { class: 'btn' + (primary ? ' btn-primary' : ''), type: 'button', 'data-focus': 'view-snapshot', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
   }
   function renderDesk() {
     const box = $('desk')
@@ -507,13 +537,21 @@ const MAIN = String.raw`
   }
 
   // ---------- dialogs ----------
-  const dlg = { el: null, kind: null, busy: false }
+  // seq tags each dialog request; closing or reopening the dialog moves it on, so an answer to an older request is
+  // dropped instead of overwriting the dialog now on screen.
+  const dlg = { el: null, kind: null, busy: false, seq: 0, returnKey: '' }
   function ensureDialog() {
     if (dlg.el) return dlg.el
     dlg.el = h('dialog', { class: 'dialog', 'aria-labelledby': 'dlg-title' })
     dlg.el.addEventListener('cancel', (e) => { if (dlg.busy) e.preventDefault() })
     dlg.el.addEventListener('click', (e) => { if (e.target === dlg.el && !dlg.busy) dlg.el.close() })
-    dlg.el.addEventListener('close', () => { dlg.kind = null })
+    dlg.el.addEventListener('close', () => {
+      dlg.kind = null
+      dlg.seq++
+      // The browser puts focus back on the button that opened the dialog, unless a render replaced that button.
+      const key = dlg.returnKey
+      setTimeout(() => { if (focusLost()) restoreFocus(key) }, 0)
+    })
     document.body.append(dlg.el)
     return dlg.el
   }
@@ -526,31 +564,40 @@ const MAIN = String.raw`
       foot ? h('div', { class: 'dlg-foot' }, foot) : null,
     ])
   }
+  // Returns the tag of the request the dialog now waits for.
   function showDialog(kind) {
     const el = ensureDialog()
+    if (!el.open) dlg.returnKey = focusKeyOf(document.activeElement)
     dlg.kind = kind
     if (!el.open) { el.showModal(); raiseToasts() }
+    return ++dlg.seq
   }
   function cancelButton(label) {
     return h('button', { class: 'btn btn-ghost', type: 'button', disabled: dlg.busy, onclick: () => dlg.el.close() }, label || t('btn.cancel'))
   }
   function loadingBody(key) { return h('p', { class: 'muted' }, spinner(), ' ', t(key)) }
+  // A busy server (other changes still running) is a wait, not a failure.
   function errorBody(err, retry) {
-    return h('div', { class: 'note note-fail', role: 'alert' }, h('span', null, err.message),
+    const busy = err.code === 'busy' || err.code === 'apply-running'
+    return h('div', { class: 'note ' + (busy ? 'note-warn' : 'note-fail'), role: busy ? 'status' : 'alert' }, h('span', null, err.message),
       retry ? h('button', { class: 'btn btn-sm', type: 'button', onclick: retry }, t('btn.retry')) : null)
   }
 
-  // Snapshot: preview first (never writes), then write what the viewer saw. If the desk moved on in between, the
-  // server answers 409 "changed" with the new preview, which replaces the old one here.
+  // Snapshot: preview first (never writes), then write what the viewer saw: its changes and the signature of the
+  // layout it would write. If the desk moved on in between, the server answers 409 "changed" with the new preview,
+  // which replaces the old one here.
   const snap = { data: null, error: null, loading: false, writing: false, changed: false }
   async function openSnapshot() {
     if (S.busy) return
     Object.assign(snap, { data: null, error: null, loading: true, writing: false, changed: false })
-    showDialog('snapshot')
+    const seq = showDialog('snapshot')
     renderSnapshot()
-    try { snap.data = await api('/api/snapshot', { confirm: false }) } catch (e) { snap.error = e }
-    snap.loading = false
-    if (dlg.kind === 'snapshot') renderSnapshot()
+    let data = null
+    let error = null
+    try { data = await api('/api/snapshot', { confirm: false }) } catch (e) { error = e }
+    if (seq !== dlg.seq) return
+    Object.assign(snap, { data, error, loading: false })
+    renderSnapshot()
   }
   function renderSnapshot() {
     if (snap.loading) { dialogFrame(t('snap.title'), loadingBody('snap.reading'), cancelButton()); return }
@@ -577,12 +624,13 @@ const MAIN = String.raw`
     dialogFrame(t('snap.title'), body, foot)
   }
   async function confirmSnapshot() {
+    const seq = dlg.seq
     snap.writing = true
     snap.error = null
     dlg.busy = true
     renderSnapshot()
     try {
-      await api('/api/snapshot', { confirm: true, changes: snap.data.changes })
+      await api('/api/snapshot', { confirm: true, changes: snap.data.changes, signature: snap.data.signature })
       dlg.busy = false
       snap.writing = false
       dlg.el.close()
@@ -590,59 +638,72 @@ const MAIN = String.raw`
       load({ clearApplied: true })
       return
     } catch (e) {
+      dlg.busy = false
+      snap.writing = false
+      if (seq !== dlg.seq) return
       if (e.code === 'changed' && e.data) { snap.data = e.data; snap.changed = true } else snap.error = e
     }
-    dlg.busy = false
-    snap.writing = false
-    if (dlg.kind === 'snapshot') renderSnapshot()
+    renderSnapshot()
   }
 
-  // Fix settings: the same two steps as deskset doctor --fix, then --fix --yes.
-  const fx = { data: null, error: null, loading: false, applying: false }
+  // Fix settings: the same two steps as deskset doctor --fix, then --fix --yes. The confirm sends the commands the
+  // preview showed (expected); if the settings changed since, the server answers 409 "changed" with the new preview.
+  const fx = { data: null, error: null, loading: false, applying: false, changed: false }
+  function fixChanges(data) { return data.fixes.map((f) => f.change).filter((c, i, all) => all.indexOf(c) === i) }
   async function openFix() {
     if (S.busy) return
-    Object.assign(fx, { data: null, error: null, loading: true, applying: false })
-    showDialog('fix')
+    Object.assign(fx, { data: null, error: null, loading: true, applying: false, changed: false })
+    const seq = showDialog('fix')
     renderFix()
-    try { fx.data = await api('/api/doctor/fix', { confirm: false }) } catch (e) { fx.error = e }
-    fx.loading = false
-    if (dlg.kind === 'fix') renderFix()
+    let data = null
+    let error = null
+    try { data = await api('/api/doctor/fix', { confirm: false }) } catch (e) { error = e }
+    if (seq !== dlg.seq) return
+    Object.assign(fx, { data, error, loading: false })
+    renderFix()
   }
   function renderFix() {
     if (fx.loading) { dialogFrame(t('fix.title'), loadingBody('fix.checking'), cancelButton()); return }
     if (!fx.data) { dialogFrame(t('fix.title'), errorBody(fx.error, openFix), cancelButton(t('btn.close'))); return }
+    const changedNote = fx.changed ? h('div', { class: 'note note-warn', role: 'status' }, t('fix.changed')) : null
     const fixes = fx.data.fixes
-    if (!fixes.length) { dialogFrame(t('fix.title'), h('p', null, t('fix.nothing')), cancelButton(t('btn.close'))); return }
-    const changes = fixes.map((f) => f.change).filter((c, i, all) => all.indexOf(c) === i)
+    if (!fixes.length) { dialogFrame(t('fix.title'), [changedNote, h('p', null, t('fix.nothing'))], cancelButton(t('btn.close'))); return }
     const ids = fixes.map((f) => f.id)
     const what = fx.data.findings.filter((f) => ids.includes(f.id))
     dialogFrame(t('fix.title'), [
+      changedNote,
       fx.error ? errorBody(fx.error) : null,
       h('p', null, t('fix.body')),
       what.length ? h('ul', { class: 'plain-list' }, what.map((f) => h('li', null, f.message))) : null,
       h('p', null, t('fix.will')),
-      changes.map((c) => h('code', { class: 'cmd' }, c)),
+      fixChanges(fx.data).map((c) => h('code', { class: 'cmd' }, c)),
       h('p', { class: 'muted small' }, t('fix.cli')),
     ], [cancelButton(), h('button', { id: 'fix-confirm', class: 'btn btn-primary', type: 'button', disabled: fx.applying, 'aria-busy': fx.applying ? 'true' : null, onclick: confirmFix },
       fx.applying ? [spinner(), t('fix.applying')] : t('fix.apply'))])
   }
   async function confirmFix() {
+    const seq = dlg.seq
     fx.applying = true
     fx.error = null
     dlg.busy = true
     renderFix()
     try {
-      await api('/api/doctor/fix', { confirm: true })
+      const done = await api('/api/doctor/fix', { confirm: true, expected: fixChanges(fx.data) })
       dlg.busy = false
       fx.applying = false
       dlg.el.close()
-      toast(t('toast.fixed'))
+      // Only a fix that ran restarted the Dock.
+      if (done.fixes.some((f) => f.applied)) toast(t('toast.fixed'))
+      else toast(t('toast.fixNothing'), { kind: 'plain' })
       load()
       return
-    } catch (e) { fx.error = e }
-    dlg.busy = false
-    fx.applying = false
-    if (dlg.kind === 'fix') renderFix()
+    } catch (e) {
+      dlg.busy = false
+      fx.applying = false
+      if (seq !== dlg.seq) return
+      if (e.code === 'changed' && e.data) { fx.data = e.data; fx.changed = true } else fx.error = e
+    }
+    renderFix()
   }
 
   // ---------- Apply ----------
@@ -657,7 +718,9 @@ const MAIN = String.raw`
       const c = tally(run.result.displays)
       toast(t('toast.applied', { parts: summaryText(run.result.displays) }), { kind: (c.timeout || 0) + (c.failed || 0) ? 'warn' : 'ok' })
     } catch (e) {
-      toast(t('toast.applyFailed', { msg: e.message }), { kind: 'fail' })
+      // Another Apply or other changes still running: the server's message says to wait; nothing failed.
+      if (e.code === 'apply-running' || e.code === 'busy') toast(e.message, { kind: 'warn' })
+      else toast(t('toast.applyFailed', { msg: e.message }), { kind: 'fail' })
     }
     S.busy = null
     renderAll()
@@ -665,26 +728,32 @@ const MAIN = String.raw`
   }
 
   // ---------- loading ----------
-  function renderAll() { renderTop(); renderBanners(); renderActions(); renderMeta(); renderChecks(); renderDesk() }
+  function renderAll() { keepFocus(() => { renderTop(); renderBanners(); renderActions(); renderMeta(); renderChecks(); renderDesk() }) }
   // A load asked for while one runs is queued, never dropped, so a change made meanwhile always ends up on screen.
   let queued = null
+  function mergeLoads(a, b) {
+    if (!a) return b
+    return { announce: Boolean(a.announce || b.announce), clearApplied: Boolean(a.clearApplied || b.clearApplied), quiet: Boolean(a.quiet && b.quiet) }
+  }
   async function load(opts) {
     opts = opts || {}
     if (S.loading) {
-      queued = { announce: Boolean((queued && queued.announce) || opts.announce), clearApplied: Boolean((queued && queued.clearApplied) || opts.clearApplied), quiet: Boolean((!queued || queued.quiet) && opts.quiet) }
+      queued = mergeLoads(queued, opts)
       return
     }
     S.loading = true
     if (!opts.quiet) renderTop()
+    // A failure banner from an earlier load stays on screen until a full render replaces it.
+    const hadError = Boolean(S.loadError)
     let state = null
     let error = null
     try { state = await api('/api/state') } catch (e) { error = e }
     // An automatic refresh that finds the same desk only updates the time, so the page does not flicker and keeps
     // keyboard focus and open tooltips.
     const sig = state ? JSON.stringify(Object.assign({}, state, { generatedAt: '' })) : ''
-    const same = Boolean(opts.quiet && state && sig === S.sig && !(opts.clearApplied && S.applied))
+    const same = Boolean(opts.quiet && state && sig === S.sig && !hadError && !(opts.clearApplied && S.applied))
     // The server has newer deskset code than this page (a Portal swapped it in): load the new page.
-    if (state && shouldReload({ pageBuild: BOOT.build, serverBuild: state.build, busy: S.busy, dialogOpen: Boolean(dlg.kind) })) {
+    if (state && shouldReload({ pageBuild: BOOT.build, serverBuild: state.build, busy: S.busy, dialogOpen: Boolean(dlg.kind), appliedAt: S.applied ? S.applied.at : null, now: Date.now(), keepAppliedMs: KEEP_APPLIED_MS })) {
       S.loading = false
       location.reload()
       return
@@ -699,7 +768,8 @@ const MAIN = String.raw`
     S.loading = false
     const next = queued
     queued = null
-    if (next) return load(next)
+    // The queued load renders and announces for both, so this one's toast is not lost.
+    if (next) return load(mergeLoads(next, { announce: opts.announce, clearApplied: false, quiet: opts.quiet }))
     if (same || (opts.quiet && !state && S.state)) renderTop()
     else renderAll()
     if (opts.announce) {

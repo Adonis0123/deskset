@@ -3,16 +3,24 @@ import type { DoctorReport } from '../core/doctor.ts'
 import { countStatuses, placementLabel } from '../core/plan.ts'
 import type { DisplayResult, Finding, PlacementResult } from '../core/types.ts'
 
-const useColor = (): boolean => !process.env.NO_COLOR && Boolean(process.stdout.isTTY)
-const paint = (code: number) => (s: string) => (useColor() ? `\x1b[${code}m${s}\x1b[0m` : s)
-export const c = {
-  dim: paint(2),
-  bold: paint(1),
-  red: paint(31),
-  green: paint(32),
-  yellow: paint(33),
-  cyan: paint(36),
+/** Colors for one output stream: on only when that stream is a terminal and NO_COLOR is unset. */
+function palette(stream: () => { isTTY?: boolean }) {
+  const paint = (code: number) => (s: string) =>
+    !process.env.NO_COLOR && stream().isTTY ? `\x1b[${code}m${s}\x1b[0m` : s
+  return {
+    dim: paint(2),
+    bold: paint(1),
+    red: paint(31),
+    green: paint(32),
+    yellow: paint(33),
+    cyan: paint(36),
+  }
 }
+
+/** For text written to stdout. */
+export const c = palette(() => process.stdout)
+/** For text written to stderr. */
+export const cErr = palette(() => process.stderr)
 
 function statusText(p: PlacementResult<string>): string {
   switch (p.status) {
@@ -26,6 +34,8 @@ function statusText(p: PlacementResult<string>): string {
       return c.yellow(
         p.foundOn ? `on ${p.foundOn.displayName} Desktop ${p.foundOn.desktop}` : 'on another Desktop',
       )
+    case 'needs-new-window':
+      return c.yellow('open another window by hand')
     case 'display-missing':
       return c.dim('skipped')
     case 'desktop-missing':
@@ -59,6 +69,8 @@ export function planSummary(displays: readonly DisplayResult<string>[]): string 
   const parts = [
     n.open && `${n.open} to open`,
     n.misplaced && `${n.misplaced} on another Desktop (left where they are)`,
+    n['needs-new-window'] &&
+      `${n['needs-new-window']} to open by hand (the app's windows serve other Placements; open another one on that Desktop, for example with ⌘N)`,
     n['desktop-missing'] && `${n['desktop-missing']} without a Desktop (add Desktops in Mission Control)`,
     n['display-missing'] && `${n['display-missing']} on a Display that is not connected`,
   ].filter(Boolean)

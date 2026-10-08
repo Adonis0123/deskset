@@ -55,7 +55,8 @@ describe('snapshot', () => {
                 { app: 'com.tinyspeck.slackmacgap', name: 'Slack' },
               ],
             },
-            { placements: [{ app: 'company.thebrowser.Browser', name: 'Arc', url: 'https://b.example/' }] },
+            // Arc is not a browser to deskset (spec §2): one Placement per Desktop, no URL.
+            { placements: [{ app: 'company.thebrowser.Browser', name: 'Arc' }] },
           ],
         },
         {
@@ -109,10 +110,10 @@ describe('diff', () => {
 
   it('shows a browser URL by its host', () => {
     const next: Layout = structuredClone(base)
-    next.displays[0]!.desktops[1]!.placements[0]!.url = 'https://c.example/path'
+    next.displays[0]!.desktops[0]!.placements[0]!.url = 'https://c.example/path'
     assert.deepEqual(diff(base, next), [
-      '- Built-in Retina Display · Desktop 2: Arc b.example',
-      '+ Built-in Retina Display · Desktop 2: Arc c.example',
+      '- Built-in Retina Display · Desktop 1: Google Chrome a.example',
+      '+ Built-in Retina Display · Desktop 1: Google Chrome c.example',
     ])
   })
 })

@@ -139,6 +139,71 @@ describe('apply', () => {
     assert.equal(desk.currentDesktop('A'), 1, 'returned to the starting Desktop')
   })
 
+  it('steps back to the target Desktop when opening an app took the Display elsewhere', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)])
+    const open = desk.open.bind(desk)
+    desk.open = async (p) => {
+      await open(p)
+      // Activating Slack switches the Display to the Desktop of its other window.
+      if (p.app === SLACK) desk.displays[0]!.current = 1
+    }
+    const result = await apply(layout({ A: [[{ app: SLACK }, { app: NOTION }], []] }), desk, {
+      clock: fakeClock(),
+    })
+    assert.deepEqual(
+      placementsOf(result.displays).map((p) => p.status),
+      ['opened', 'opened'],
+    )
+    assert.deepEqual(desk.calls, ['focus A', `open ${SLACK}`, 'step A left', `open ${NOTION}`, 'focus A'])
+    assert.deepEqual(
+      desk.displays[0]!.desktops[0]!.windows.map((w) => w.app),
+      [SLACK, NOTION],
+    )
+  })
+
+  it('fails the rest of a Desktop when it cannot get back to it after an open', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)])
+    const open = desk.open.bind(desk)
+    desk.open = async (p) => {
+      await open(p)
+      desk.displays[0]!.current = 1
+    }
+    desk.step = async () => {}
+    const result = await apply(
+      layout({ A: [[{ app: SLACK }, { app: NOTION }, { app: CHROME }], []] }),
+      desk,
+      { clock: fakeClock() },
+    )
+    const placements = placementsOf(result.displays)
+    assert.deepEqual(
+      placements.map((p) => p.status),
+      ['opened', 'failed', 'failed'],
+    )
+    assert.match(placements[1]!.error!, /could not switch to Desktop 1/)
+    assert.equal(desk.calls.filter((c) => c.startsWith('open')).length, 1)
+    assert.equal(result.returnedToStart, false)
+  })
+
+  it('leaves a Placement whose app has no free window to the user: no open, no wait, not a failure', async () => {
+    const TERMINAL = 'com.apple.Terminal'
+    const a = disp('A', 3, 0)
+    a.desktops[0]!.windows.push(win(1, TERMINAL))
+    const { desk, clock, result, statuses } = await run(
+      layout({ A: [[{ app: TERMINAL }], [], [{ app: TERMINAL }]] }),
+      [a],
+    )
+    assert.deepEqual(statuses, ['ok', 'needs-new-window'])
+    assert.deepEqual(desk.calls, [])
+    assert.equal(clock.slept, 0)
+    assert.equal(placementsOf(result.displays)[1]!.error, undefined)
+    assert.deepEqual(desk.notifications, [
+      {
+        title: 'deskset: desk mostly ready',
+        body: "1 already in place, 1 to open by hand (the app's windows are all in use).",
+      },
+    ])
+  })
+
   it('records a failed open and goes on with the next Placement', async () => {
     const { statuses, result } = await run(
       layout({ A: [[{ app: SLACK }, { app: NOTION }]] }),
@@ -189,6 +254,29 @@ describe('apply', () => {
 })
 
 describe('goToSpace', () => {
+  it('allows more steps when Apply starts on a full-screen Space, and gets back to it', async () => {
+    // Two Desktops, then three full-screen Spaces; Apply starts on the last one.
+    const a: FakeDisplay = { ...disp('A', 2, 4), fullScreen: [801, 802, 803] }
+    const { desk, result, statuses } = await run(layout({ A: [[{ app: SLACK }], []] }), [a])
+    assert.deepEqual(statuses, ['opened'])
+    assert.equal(desk.calls.filter((c) => c === 'step A left').length, 4)
+    assert.equal(desk.calls.filter((c) => c === 'step A right').length, 4)
+    assert.equal(desk.currentDesktop('A'), 5)
+    assert.equal(result.returnedToStart, true)
+  })
+
+  it('reports that it did not get back when the full-screen Space is out of reach', async () => {
+    const a: FakeDisplay = { ...disp('A', 1, 0), fullScreen: [801] }
+    const desk = new FakeDesk([a])
+    const ok = await goToSpace(desk, 'A', 999, () => desk.readState())
+    assert.equal(ok, false)
+    assert.equal(
+      desk.calls.filter((c) => c === 'step A right').length,
+      2,
+      'stops when a step changes nothing',
+    )
+  })
+
   it('stops after desktops+1 steps when it never reaches Desktop 1', async () => {
     const desk = new FakeDesk([disp('A', 3, 2)])
     // Every left step is swallowed but the space id keeps changing, as with a stray full-screen Space.

@@ -1,13 +1,14 @@
 // The Swift helpers in native/, each compiled once per source version into the cache directory.
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rename } from 'node:fs/promises'
+import { mkdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UserError } from '../core/errors.ts'
-import type { Env } from '../core/paths.ts'
+import { type Env, resolvePaths } from '../core/paths.ts'
 import { packageFile } from './package-root.ts'
 
+/** Runs a program and returns its stdout; the error says whether it timed out, else what it printed to stderr. */
 export function runFile(cmd: string, args: string[], timeoutMs: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
@@ -15,41 +16,66 @@ export function runFile(cmd: string, args: string[], timeoutMs: number): Promise
       args,
       { timeout: timeoutMs, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 },
       (err, stdout, stderr) => {
-        if (err) reject(Object.assign(new Error((stderr.toString() || err.message).trim()), { cause: err }))
-        else resolve(stdout)
+        if (!err) return resolve(stdout)
+        const message = (err as { killed?: boolean }).killed
+          ? `${cmd} did not finish within ${timeoutMs / 1000} s`
+          : (stderr.toString() || err.message).trim()
+        reject(Object.assign(new Error(message), { cause: err }))
       },
     )
   })
 }
 
-/** deskset's cache directory: `$XDG_CACHE_HOME/deskset`, else `~/Library/Caches/deskset`. */
+/** deskset's cache directory: `$XDG_CACHE_HOME/deskset`, else `~/Library/Caches/deskset` (the Apply lock's too). */
 export function cacheDir(env: Env): string {
-  return join(env.XDG_CACHE_HOME || join(env.HOME ?? '', 'Library', 'Caches'), 'deskset')
+  return resolvePaths(env).cacheDir
 }
 
-const built = new Map<string, string>()
+/** Compiles one Swift source into `output`; tests pass a fake. */
+export type Compile = (source: string, output: string) => Promise<void>
+
+const swiftc: Compile = async (source, output) => {
+  await runFile('swiftc', ['-O', '-o', output, source], 180_000)
+}
+
+/** Source hash per helper name, read once per process. */
+const hashes = new Map<string, string>()
+/** Builds in progress by target path, so concurrent callers in one process share one swiftc run. */
+const building = new Map<string, Promise<string>>()
 
 /** The compiled binary of native/<name>.swift, building it with swiftc on first use. */
-export async function nativeBinary(env: Env, name: string): Promise<string> {
-  const known = built.get(name)
-  if (known && existsSync(known)) return known
+export async function nativeBinary(env: Env, name: string, compile: Compile = swiftc): Promise<string> {
   const source = packageFile('native', `${name}.swift`)
-  const hash = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
+  let hash = hashes.get(name)
+  if (!hash) {
+    hash = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
+    hashes.set(name, hash)
+  }
   const cache = cacheDir(env)
   const target = join(cache, `${name}-${hash}`)
-  if (!existsSync(target)) {
-    await mkdir(cache, { recursive: true })
-    const tmp = `${target}.${process.pid}.tmp`
-    try {
-      await runFile('swiftc', ['-O', '-o', tmp, source], 180_000)
-    } catch (err) {
-      throw new UserError(
-        `could not build ${name} with swiftc (${(err as Error).message.split('\n')[0]}); install the Xcode Command Line Tools with \`xcode-select --install\``,
-        { code: 'swiftc' },
-      )
-    }
-    await rename(tmp, target)
+  if (existsSync(target)) return target
+  // No await between this lookup and the set below, so two callers cannot both start a build.
+  let pending = building.get(target)
+  if (!pending) {
+    pending = build(name, source, cache, target, compile).finally(() => building.delete(target))
+    building.set(target, pending)
   }
-  built.set(name, target)
+  return pending
+}
+
+async function build(name: string, source: string, cache: string, target: string, compile: Compile) {
+  await mkdir(cache, { recursive: true })
+  // Unique per build, so another deskset process building the same helper never writes the same file.
+  const tmp = `${target}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await compile(source, tmp)
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw new UserError(
+      `could not build ${name} with swiftc (${(err as Error).message.split('\n')[0]}); install the Xcode Command Line Tools with \`xcode-select --install\``,
+      { code: 'swiftc' },
+    )
+  }
+  await rename(tmp, target)
   return target
 }

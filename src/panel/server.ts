@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http'
 import type { Runtime } from '../runtime.ts'
 import { createPanelHandler } from './handler.ts'
 
-export const DEFAULT_PANEL_PORT = 43121
+const DEFAULT_PANEL_PORT = 43121
 const PORT_ATTEMPTS = 20
 const LOOPBACK = '127.0.0.1'
 
@@ -41,7 +41,7 @@ function listen(server: Server, port: number): Promise<'ok' | 'busy'> {
 }
 
 /** True when a deskset Panel answers on this port. */
-export async function isDesksetPanel(port: number): Promise<boolean> {
+async function isDesksetPanel(port: number): Promise<boolean> {
   try {
     const res = await fetch(`http://${LOOPBACK}:${port}/api/health`, { signal: AbortSignal.timeout(1500) })
     if (!res.ok) return false
@@ -63,6 +63,8 @@ export async function startPanelServer(opts: PanelServerOptions): Promise<PanelS
     const server = createServer((req, res) => {
       handler(req, res)
         .then((handled) => {
+          // With no basePath the handler answers every path; it returns false only for a request target that is not
+          // a valid URL, which still needs an answer.
           if (!handled) {
             res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
             res.end('not found')

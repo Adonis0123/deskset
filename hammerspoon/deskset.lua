@@ -76,16 +76,40 @@ function M.start(opts)
   M.hotkey = hs.hotkey.bind(opts.hotkey.mods, opts.hotkey.key, M.apply)
 end
 
+-- What the hotkey notifies after `deskset apply --json` exits, or nil for nothing. Apply posts its own summary
+-- notification once it has run, also when it exits 1 because a window timed out or failed; its stdout is then the
+-- result (`{ "result": ... }`), and a second notification would repeat it. Everything that stops Apply before it
+-- runs (no or invalid layout, the desk could not be read, another Apply holds the lock) exits non-zero with the
+-- `{ "error": ... }` envelope on stdout and no notification, so that error is shown. Output that is not JSON at all
+-- (Node too old, a crash) falls back to the first meaningful line of stderr.
+function M.applyFailure(code, stdout, stderr)
+  if code == 0 then return nil end
+  local ok, out = pcall(hs.json.decode, stdout or "")
+  if ok and type(out) == "table" then
+    if type(out.error) == "string" then return out.error end
+    if out.result ~= nil then return nil end
+  end
+  local first
+  for line in (stderr or ""):gmatch("[^\r\n]+") do
+    line = line:gsub("^%s+", ""):gsub("%s+$", "")
+    -- Skip blank lines and the source excerpt Node prints above an uncaught error.
+    if line ~= "" and line ~= "^" and not line:match("^file://") and not line:match("^node:") then
+      if line:match("^deskset") or line:match("^%w*Error[:%s]") then return line end
+      first = first or line
+    end
+  end
+  return first or ("deskset apply exited with code " .. tostring(code))
+end
+
 function M.apply()
   if M.task and M.task:isRunning() then
     M.notify("deskset", "Apply is already running")
     return
   end
-  M.task = hs.task.new(M.opts.node, function(code, _, stderr)
-    if code ~= 0 and code ~= 1 then
-      M.notify("deskset apply failed", (stderr or ""):sub(1, 200))
-    end
-  end, { M.opts.cli, "apply" })
+  M.task = hs.task.new(M.opts.node, function(code, stdout, stderr)
+    local failure = M.applyFailure(code, stdout, stderr)
+    if failure then M.notify("deskset apply failed", failure:sub(1, 200)) end
+  end, { M.opts.cli, "apply", "--json" })
   M.task:start()
 end
 

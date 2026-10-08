@@ -11,11 +11,3 @@ export class UserError extends Error {
     if (opts.code) this.code = opts.code
   }
 }
-
-/** Thrown by parts of deskset that this build does not have yet. */
-export function notImplemented(what: string): UserError {
-  return new UserError(
-    `${what} is not implemented yet in this build of deskset; update deskset and try again`,
-    { code: 'not-implemented' },
-  )
-}

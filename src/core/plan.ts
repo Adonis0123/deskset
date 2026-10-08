@@ -17,6 +17,12 @@ interface Located {
   where: WindowLocation
 }
 
+function currentDesktop(live: DeskDisplay): { currentDesktop?: number } {
+  const i = live.desktops.findIndex((d) => d.spaceId === live.currentSpaceId)
+  // A full-screen app's Space is current but is not a Desktop.
+  return i < 0 ? {} : { currentDesktop: i + 1 }
+}
+
 /**
  * Matching rules:
  * 1. On its own Desktop a Placement is `ok` when an unclaimed window of the same app is there; several Placements
@@ -24,16 +30,11 @@ interface Located {
  * 2. A window counted for one Placement never satisfies another.
  * 3. An unmatched Placement with `url`, or of a browser, is `open` (Apply always opens a new window for it).
  *    Otherwise it is `misplaced` when the app has an unclaimed window on another Desktop (that window is then
- *    claimed), else `open`.
+ *    claimed); `needs-new-window` when the app has windows but all are claimed (`open` would only bring the
+ *    app forward, not make a window); else `open`.
  * 4. A Display that is not connected makes its Placements `display-missing`; Desktops past the ones the Display
  *    has make theirs `desktop-missing`.
  */
-function currentDesktop(live: DeskDisplay): { currentDesktop?: number } {
-  const i = live.desktops.findIndex((d) => d.spaceId === live.currentSpaceId)
-  // A full-screen app's Space is current but is not a Desktop.
-  return i < 0 ? {} : { currentDesktop: i + 1 }
-}
-
 export function plan(layout: Layout, state: { displays: DeskDisplay[] }): Plan {
   const byUuid = new Map(state.displays.map((d) => [d.uuid, d]))
   const claimed = new Set<number>()
@@ -79,14 +80,18 @@ export function plan(layout: Layout, state: { displays: DeskDisplay[] }): Plan {
     }
   }
 
-  // Pass 2: Misplaced Windows, only for Placements that do not get a new window (browsers and URLs do).
+  // Pass 2: Misplaced Windows and windows to open by hand, only for Placements that do not get a new window (browsers and URLs do).
   const everywhere = locateAll(state.displays)
   for (const display of displays)
     for (const desktop of display.desktops)
       for (const p of desktop.placements) {
         if (p.status !== 'open' || opensNewWindow(p.placement)) continue
-        const stray = everywhere.find((x) => !claimed.has(x.window.id) && x.window.app === p.placement.app)
-        if (!stray) continue
+        const ofApp = everywhere.filter((x) => x.window.app === p.placement.app)
+        const stray = ofApp.find((x) => !claimed.has(x.window.id))
+        if (!stray) {
+          if (ofApp.length > 0) p.status = 'needs-new-window'
+          continue
+        }
         claimed.add(stray.window.id)
         p.status = 'misplaced'
         p.windowId = stray.window.id
