@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// Entry point: parse, dispatch, map errors to exit codes and the --json error envelope.
+import { readFileSync, realpathSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import type { RuntimeDeps } from '../runtime.ts'
+import type { Ctx, Io } from './commands.ts'
+
+const MIN_NODE = [22, 18]
+
+const HELP = `deskset — rebuild your macOS desk: Desktops per Display and the apps on each
+
+Usage:
+  deskset status                      compare the desk with the layout; changes nothing
+  deskset apply [--dry-run] [--at-login]
+                                      open what is missing on its Desktop; never closes or moves
+                                      anything; --dry-run is the same as status
+  deskset snapshot [--yes]            write the current desk to the layout file
+                                      (shows the changes first when the file exists)
+  deskset doctor [--fix] [--yes]      check Hammerspoon, permissions, the layout, Displays,
+                                      Desktops, the Mission Control setting and the install
+  deskset install [--yes]             add the hotkey (Ctrl+Opt+Cmd+D) and the login item
+  deskset uninstall                   remove them
+  deskset ui [--port <n>]             run the panel on its own
+
+Options:
+  --json        machine-readable output (status, apply, snapshot, doctor, install, uninstall)
+  -h, --help    show this help
+  -v, --version show the version
+
+Layout file: $DESKSET_LAYOUT, else $XDG_CONFIG_HOME/deskset/layout.json, else ~/.config/deskset/layout.json.
+Exit codes: 0 done, 1 failed, 2 usage error, 10 a change was shown and waits for --yes.`
+
+const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
+  status: { flags: ['json'] },
+  apply: { flags: ['dry-run', 'at-login', 'json'] },
+  snapshot: { flags: ['yes', 'json'] },
+  doctor: { flags: ['fix', 'yes', 'json'] },
+  install: { flags: ['yes', 'json'] },
+  uninstall: { flags: ['json'] },
+  ui: { flags: [], valued: ['port'] },
+}
+
+export interface MainOptions {
+  io?: Io
+  /** Fakes for tests; the CLI itself passes none. */
+  deps?: RuntimeDeps
+}
+
+function nodeTooOld(): boolean {
+  const [maj = 0, min = 0] = process.versions.node.split('.').map(Number)
+  return maj < MIN_NODE[0]! || (maj === MIN_NODE[0] && min < MIN_NODE[1]!)
+}
+
+function packageVersion(): string {
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (;;) {
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+        name?: string
+        version?: string
+      }
+      if (pkg.name === 'deskset') return pkg.version ?? 'unknown'
+    } catch {}
+    const up = dirname(dir)
+    if (up === dir) return 'unknown'
+    dir = up
+  }
+}
+
+export async function main(argv: readonly string[], opts: MainOptions = {}): Promise<number> {
+  const io = opts.io ?? { out: (s: string) => console.log(s), err: (s: string) => console.error(s) }
+  const [first, ...rest] = argv
+  if (first === '-v' || first === '--version' || first === 'version') {
+    io.out(packageVersion())
+    return 0
+  }
+  if (first === undefined || first === '-h' || first === '--help' || first === 'help') {
+    io.out(HELP)
+    return 0
+  }
+  if (nodeTooOld()) {
+    io.err(
+      `deskset needs Node ${MIN_NODE.join('.')} or newer (you have ${process.versions.node}). Upgrade: https://nodejs.org`,
+    )
+    return 1
+  }
+  const spec = COMMANDS[first]
+  const wantsJson = Boolean(spec?.flags.includes('json')) && rest.includes('--json')
+  const { parseArgs, UsageError } = await import('./args.ts')
+  try {
+    if (!spec) throw new UsageError(`unknown command "${first}"; run \`deskset --help\``)
+    const parsed = parseArgs(rest, [...spec.flags, 'help'], spec.valued ?? [])
+    if (parsed.rest.length) throw new UsageError(`unexpected arguments after --; run \`deskset --help\``)
+    if (parsed.flags.has('help')) {
+      io.out(HELP)
+      return 0
+    }
+    const cmds = await import('./commands.ts')
+    const { createRuntime } = await import('../runtime.ts')
+    const ctx: Ctx = { io, runtime: () => createRuntime(opts.deps) }
+    switch (first) {
+      case 'status':
+        return await cmds.cmdStatus(parsed, ctx)
+      case 'apply':
+        return await cmds.cmdApply(parsed, ctx)
+      case 'snapshot':
+        return await cmds.cmdSnapshot(parsed, ctx)
+      case 'doctor':
+        return await cmds.cmdDoctor(parsed, ctx)
+      case 'install':
+        return await cmds.cmdInstall(parsed, ctx)
+      case 'uninstall':
+        return await cmds.cmdUninstall(parsed, ctx)
+      case 'ui':
+        return await cmds.cmdUi(parsed, ctx)
+    }
+    return 2
+  } catch (err) {
+    const usage = err instanceof UsageError
+    const message = err instanceof Error ? err.message : String(err)
+    if (wantsJson) {
+      const { UserError } = await import('../core/errors.ts')
+      const code = usage ? 'usage' : err instanceof UserError && err.code ? err.code : 'error'
+      io.out(JSON.stringify({ schemaVersion: 1, error: message, code }, null, 2))
+    } else io.err(`deskset: ${message}`)
+    if (!usage && process.env.DESKSET_DEBUG && err instanceof Error) io.err(err.stack ?? '')
+    return usage ? 2 : 1
+  }
+}
+
+// Run when executed directly, also through symlinks (npm's bin shim).
+function isEntry(): boolean {
+  const arg = process.argv[1]
+  if (!arg) return false
+  try {
+    return (
+      pathToFileURL(realpathSync(arg)).href ===
+      pathToFileURL(realpathSync(fileURLToPath(import.meta.url))).href
+    )
+  } catch {
+    return false
+  }
+}
+if (isEntry()) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code
+    },
+    (err: unknown) => {
+      console.error(`deskset: ${err instanceof Error ? err.message : String(err)}`)
+      process.exitCode = 1
+    },
+  )
+}

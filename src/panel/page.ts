@@ -1,0 +1,99 @@
+// The Panel page: one self-contained HTML document with inline CSS and JS, no external resources. Assembled the way
+// sideby src/panel/page.ts does it (sideby ADR-0006: the Kit starts as a copy): page-styles.ts (tokens and CSS),
+// page-script.ts (behaviour, with page-logic.ts helpers) and i18n.ts (English and Chinese text), under the CSP nonce.
+import { MESSAGES } from './i18n.ts'
+import { PAGE_SCRIPT } from './page-script.ts'
+import { pageStyles } from './page-styles.ts'
+import { type ResolvedTheme, resolveTheme } from './theme.ts'
+
+export { pageStyles }
+
+export interface PageOptions {
+  basePath: string
+  token: string
+  /** CSP nonce for the inline style and script. */
+  nonce?: string
+  version?: string
+  readOnly?: boolean
+  /** Host theme from resolveTheme(); the default look when absent. */
+  theme?: ResolvedTheme
+}
+
+/** JSON that is safe inside a `<script>` element: no `</script>`, `<!--` or line separators survive. */
+export function jsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
+function attr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+}
+
+const SKELETON_CARD = '<span class="sk sk-card"></span>'
+
+export function renderPage(opts: PageOptions): string {
+  const nonce = opts.nonce ? ` nonce="${attr(opts.nonce)}"` : ''
+  const theme = opts.theme ?? resolveTheme(undefined)
+  const scheme = theme.colorScheme === 'auto' ? 'light dark' : theme.colorScheme
+  const boot = jsonForScript({
+    basePath: opts.basePath,
+    token: opts.token,
+    version: opts.version ?? '',
+    readOnly: Boolean(opts.readOnly),
+    colorScheme: theme.colorScheme,
+  })
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="${scheme}">
+<meta name="referrer" content="no-referrer">
+<title>deskset</title>
+<link rel="icon" href="data:,">
+<style${nonce}>${pageStyles(theme)}</style>
+</head>
+<body${theme.header === 'bar' ? ' class="header-bar"' : ''}>
+<header class="top">
+  <div class="top-in">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="9" y="11" width="10" height="8" rx="2"/><rect x="21" y="11" width="10" height="8" rx="2" fill-opacity=".55"/><rect x="9" y="21" width="10" height="8" rx="2" fill-opacity=".55"/><rect x="21" y="21" width="10" height="8" rx="2"/></svg></span>
+      <div>
+        <h1>deskset</h1>
+        <p class="tagline" data-i18n="top.tagline">Your Desktops and the apps on each.</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="updated" class="muted small">Loading…</span>
+      <button id="lang" class="icon-btn lang-btn" type="button">中文</button>
+      <button id="theme" class="icon-btn" type="button" hidden></button>
+      <button id="refresh" class="btn" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span class="hide-sm" data-i18n="top.refresh">Refresh</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="banners"></div>
+  <div id="actions" class="actions" hidden></div>
+  <div id="meta" class="meta"></div>
+  <section id="checks" class="panel block" aria-labelledby="h-checks">
+    <div class="section-head"><h2 id="h-checks"><span data-i18n="doc.title">Checks</span><span id="checks-status"></span></h2></div>
+    <div id="findings"><span class="sk sk-line w70"></span><span class="sk sk-line w50"></span></div>
+  </section>
+  <section class="block" aria-labelledby="h-desk">
+    <div class="section-head"><h2 id="h-desk" data-i18n="desk.title">Desk</h2></div>
+    <div id="desk" aria-busy="true"><div class="cards">${SKELETON_CARD.repeat(2)}</div></div>
+  </section>
+  <footer class="foot muted small">deskset <span id="ver"></span> · <span data-i18n="foot.text">runs on this Mac; nothing leaves it.</span></footer>
+</main>
+<div id="toasts" class="toasts" aria-live="polite" popover="manual"></div>
+<script type="application/json" id="deskset-boot">${boot}</script>
+<script type="application/json" id="deskset-i18n">${jsonForScript(MESSAGES)}</script>
+<script${nonce}>${PAGE_SCRIPT}</script>
+</body>
+</html>
+`
+}

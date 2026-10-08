@@ -1,0 +1,173 @@
+// `deskset install|uninstall` (spec §2): the Hammerspoon init.lua (IPC + hotkey) and the login LaunchAgent.
+// Both files carry MARKER; a file at either path without it belongs to someone else and is never touched.
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { UserError } from '../core/errors.ts'
+import { writeFileAtomic } from '../core/fs-safe.ts'
+import { type Env, tildify } from '../core/paths.ts'
+import type { InstallChange, InstallProbe, InstallResult, InstallState } from '../core/types.ts'
+import { hsEval, luaString } from './hammerspoon.ts'
+import { packageFile } from './package-root.ts'
+
+export const MARKER = 'deskset:managed'
+export const LABEL = 'dev.deskset.at-login'
+export const HOTKEY = { mods: ['ctrl', 'alt', 'cmd'], key: 'd' } as const
+
+interface Target {
+  path: string
+  content: string
+}
+
+/**
+ * The CLI entry to record. It must not depend on who asks (the CLI, or a Portal checking install state), so it is
+ * the sources in a checkout and dist/ in a published package, which ships no sources.
+ */
+function cliEntry(): string {
+  const source = packageFile('src', 'cli', 'main.ts')
+  return existsSync(source) ? source : packageFile('dist', 'src', 'cli', 'main.js')
+}
+
+/** The Node binary an installed file records, so a check run under another Node does not call it outdated. */
+function recordedNode(text: string): string | undefined {
+  return (/^ {2}node = "(.*)",$/m.exec(text) ?? /<array>\s*<string>([^<]+)<\/string>/.exec(text))?.[1]
+}
+
+function targets(
+  env: Env,
+  node = process.execPath,
+): { initLua: Target; launchAgent: Target; logDir: string } {
+  const home = env.HOME || homedir()
+  const cli = cliEntry()
+  const logDir = join(home, 'Library', 'Logs', 'deskset')
+  const mods = HOTKEY.mods.map((m) => luaString(m)).join(', ')
+  const initLua = [
+    `-- ${MARKER}: written by \`deskset install\` and removed by \`deskset uninstall\`; edits are overwritten.`,
+    `-- It loads Hammerspoon's command line support (deskset talks to Hammerspoon through \`hs\`) and binds`,
+    '-- Ctrl+Opt+Cmd+D to `deskset apply`.',
+    'require("hs.ipc")',
+    `deskset = dofile(${luaString(packageFile('hammerspoon', 'deskset.lua'))})`,
+    'deskset.start({',
+    `  node = ${luaString(node)},`,
+    `  cli = ${luaString(cli)},`,
+    `  hotkey = { mods = { ${mods} }, key = ${luaString(HOTKEY.key)} },`,
+    '})',
+    '',
+  ].join('\n')
+  const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const launchAgent = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ${MARKER}: written by \`deskset install\` and removed by \`deskset uninstall\`; edits are overwritten. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xml(node)}</string>
+    <string>${xml(cli)}</string>
+    <string>apply</string>
+    <string>--at-login</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${xml(join(logDir, 'at-login.log'))}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(join(logDir, 'at-login.log'))}</string>
+</dict>
+</plist>
+`
+  return {
+    initLua: { path: join(home, '.hammerspoon', 'init.lua'), content: initLua },
+    launchAgent: { path: join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`), content: launchAgent },
+    logDir,
+  }
+}
+
+type Which = 'initLua' | 'launchAgent'
+
+/** Compares the file with what install would write, using the Node it records while that Node still exists. */
+async function stateOf(env: Env, which: Which, node?: string): Promise<InstallState> {
+  const path = targets(env)[which].path
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch {
+    return 'missing'
+  }
+  if (!text.includes(MARKER)) return 'unmarked'
+  const recorded = recordedNode(text)
+  const expected = targets(env, node ?? (recorded && existsSync(recorded) ? recorded : process.execPath))[
+    which
+  ]
+  return text === expected.content ? 'installed' : 'outdated'
+}
+
+export function createInstallProbe(env: Env): InstallProbe {
+  return {
+    initLua: () => stateOf(env, 'initLua'),
+    launchAgent: () => stateOf(env, 'launchAgent'),
+  }
+}
+
+function refuse(path: string, home: string, verb: string): UserError {
+  return new UserError(
+    `${tildify(path, home)} exists and was not written by deskset, so deskset will not ${verb} it; move it aside (for example to ${tildify(path, home)}.mine) and run the command again`,
+    { code: 'install-unmarked' },
+  )
+}
+
+export interface InstallOptions {
+  yes: boolean
+  env: Env
+  /** Reloads Hammerspoon's config after writing; tests pass a no-op. */
+  reload?: () => Promise<void>
+}
+
+export async function install(opts: InstallOptions): Promise<InstallResult> {
+  const home = opts.env.HOME || homedir()
+  const t = targets(opts.env)
+  const changes: InstallChange[] = []
+  for (const which of ['initLua', 'launchAgent'] as const) {
+    const target = t[which]
+    const state = await stateOf(opts.env, which, process.execPath)
+    if (state === 'unmarked') throw refuse(target.path, home, 'replace')
+    changes.push({
+      path: tildify(target.path, home),
+      action: state === 'installed' ? 'unchanged' : state === 'missing' ? 'create' : 'update',
+    })
+  }
+  const todo = changes.some((c) => c.action !== 'unchanged')
+  if (!opts.yes || !todo) return { applied: false, changes }
+  await mkdir(t.logDir, { recursive: true })
+  for (const target of [t.initLua, t.launchAgent]) {
+    await mkdir(join(target.path, '..'), { recursive: true })
+    await writeFileAtomic(target.path, target.content)
+  }
+  // Load the new init.lua now so the hotkey works without restarting Hammerspoon. The LaunchAgent is not loaded:
+  // that would run Apply right away; launchd picks it up at the next login.
+  const reload =
+    opts.reload ??
+    (async () => {
+      await hsEval(opts.env, 'hs.timer.doAfter(0.2, hs.reload) return "ok"').catch(() => undefined)
+    })
+  await reload()
+  return { applied: true, changes }
+}
+
+export async function uninstall(opts: { env: Env }): Promise<InstallResult> {
+  const home = opts.env.HOME || homedir()
+  const t = targets(opts.env)
+  const changes: InstallChange[] = []
+  for (const which of ['initLua', 'launchAgent'] as const) {
+    const target = t[which]
+    const state = await stateOf(opts.env, which)
+    if (state === 'unmarked') throw refuse(target.path, home, 'remove')
+    changes.push({ path: tildify(target.path, home), action: state === 'missing' ? 'unchanged' : 'remove' })
+  }
+  for (const which of ['initLua', 'launchAgent'] as const)
+    if ((await stateOf(opts.env, which)) !== 'missing') await rm(t[which].path)
+  return { applied: changes.some((c) => c.action === 'remove'), changes }
+}

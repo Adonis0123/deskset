@@ -1,0 +1,35 @@
+# deskset
+
+deskset rebuilds one person's macOS desk: how many Desktops each Display has, and which apps open on which Desktop.
+
+## Desk
+
+**Display**:
+One physical screen attached to the Mac, such as the built-in screen or an external monitor.
+_Avoid_: screen, monitor
+
+**Desktop**:
+One Mission Control desktop (a macOS Space) on one Display, numbered from 1 per Display in Mission Control order.
+_Avoid_: space, workspace, virtual desktop
+
+**Layout**:
+The full description of the desk: each Display, its number of Desktops, and the Placements on each Desktop.
+_Avoid_: profile, preset, arrangement
+
+**Placement**:
+One window that belongs on one Desktop: an app, optionally narrowed to a specific window of it (for example one Chrome window showing a given URL).
+_Avoid_: rule, binding, assignment
+
+## Runs
+
+**Apply**:
+Bringing the desk in line with the Layout by adding what is missing; it never closes apps and never removes Desktops.
+_Avoid_: restore, sync, reset
+
+**Snapshot**:
+Reading the current desk and writing it out as a Layout.
+_Avoid_: capture, export, save
+
+**Misplaced Window**:
+A window that matches a Placement but sits on another Desktop; Apply reports it and leaves it where it is.
+_Avoid_: stray window, wrong window

@@ -1,0 +1,639 @@
+// Panel: the handler's security rules (Host, Origin, token, CSP, basePath), the API shapes over a fake desk, the
+// read-only mode, the standalone server and the theme. Never touches the real desk, `defaults` or HOME.
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer, request as httpRequest, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it } from 'node:test'
+import type { Layout } from '../core/types.ts'
+import { createRuntime, type RuntimeDeps } from '../runtime.ts'
+import {
+  FakeDesk,
+  type FakeDisplay,
+  fakeClock,
+  fakeDefaults,
+  fakeHammerspoon,
+  fakeInstall,
+  win,
+} from '../testing/fake-desk.ts'
+import {
+  type ApplyResponse,
+  createPanelHandler,
+  type FixResponse,
+  MAX_BODY_BYTES,
+  type PanelHandler,
+  type PanelHandlerOptions,
+  type PanelState,
+  type SnapshotResponse,
+} from './handler.ts'
+import { jsonForScript, pageStyles, renderPage } from './page.ts'
+import { startPanelServer } from './server.ts'
+import { resolveTheme } from './theme.ts'
+
+const SLACK = 'com.tinyspeck.slackmacgap'
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+const NOTION = 'notion.id'
+
+const displays = (): FakeDisplay[] => [
+  {
+    uuid: 'A',
+    name: 'Built-in',
+    current: 1,
+    desktops: [
+      { spaceId: 1, windows: [win(1, SLACK, { appName: 'Slack' })] },
+      { spaceId: 2, windows: [] },
+    ],
+  },
+]
+
+const layout: Layout = {
+  schemaVersion: 1,
+  displays: [
+    {
+      uuid: 'A',
+      name: 'Built-in',
+      desktops: [
+        { placements: [{ app: SLACK, name: 'Slack' }] },
+        { placements: [{ app: NOTION, name: 'Notion' }] },
+      ],
+    },
+    { uuid: 'GONE', name: 'Studio', desktops: [{ placements: [{ app: SLACK }] }] },
+  ],
+  ignore: ['com.apple.ActivityMonitor'],
+}
+
+interface Desk {
+  home: string
+  layoutPath: string
+  desk: FakeDesk
+  defaults: ReturnType<typeof fakeDefaults>
+  deps: RuntimeDeps
+}
+
+async function withDesk(
+  fn: (d: Desk) => Promise<void>,
+  opts: { layout?: Layout | string; settingOn?: boolean } = {},
+) {
+  const home = await mkdtemp(join(tmpdir(), 'deskset-panel-'))
+  const layoutPath = join(home, '.config', 'deskset', 'layout.json')
+  try {
+    if (opts.layout !== undefined) {
+      await mkdir(join(layoutPath, '..'), { recursive: true })
+      await writeFile(layoutPath, typeof opts.layout === 'string' ? opts.layout : JSON.stringify(opts.layout))
+    }
+    const desk = new FakeDesk(displays())
+    const defaults = fakeDefaults(opts.settingOn ?? false)
+    const deps: RuntimeDeps = {
+      env: { HOME: home },
+      driver: desk,
+      hammerspoon: fakeHammerspoon(),
+      install: fakeInstall(),
+      run: defaults,
+      clock: fakeClock(),
+      icons: async (id) => (id === SLACK ? PNG : undefined),
+    }
+    await fn({ home, layoutPath, desk, defaults, deps })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+}
+
+/** Listens on a free port, then builds the handler for that port's Host. */
+async function serve(make: (port: number) => PanelHandler) {
+  let handler: PanelHandler | undefined
+  const server = createServer((req, res) => {
+    void handler!(req, res).then((handled) => {
+      if (!handled) {
+        res.writeHead(404)
+        res.end('outer')
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as AddressInfo).port
+  handler = make(port)
+  return { server, port, handler }
+}
+
+const close = (s: Server) =>
+  new Promise<void>((r) => {
+    s.close(() => r())
+    s.closeAllConnections()
+  })
+
+/** Raw HTTP request: unlike fetch, node:http lets a test set the Host header (DNS rebinding, embedding). */
+function request(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+  body?: string,
+): Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      let text = ''
+      res.on('data', (d: Buffer) => (text += d))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text, headers: res.headers }))
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+async function post<T = Record<string, unknown>>(
+  port: number,
+  path: string,
+  body: unknown,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: T }> {
+  const r = await request(
+    port,
+    'POST',
+    path,
+    { 'content-type': 'application/json', ...headers },
+    typeof body === 'string' ? body : JSON.stringify(body),
+  )
+  let parsed = {} as T
+  try {
+    parsed = JSON.parse(r.text) as T
+  } catch {}
+  return { status: r.status, body: parsed }
+}
+
+/** A handler on a free port with a runtime over the fake desk; `good` are the headers a real page sends. */
+async function panel(d: Desk, extra: Partial<PanelHandlerOptions> = {}) {
+  const s = await serve((port) =>
+    createPanelHandler({
+      runtime: () => createRuntime(d.deps),
+      allowedHosts: [`127.0.0.1:${port}`],
+      ...extra,
+    }),
+  )
+  const good = { origin: `http://127.0.0.1:${s.port}`, 'x-deskset-token': s.handler.token }
+  const state = async () => (await (await fetch(`http://127.0.0.1:${s.port}/api/state`)).json()) as PanelState
+  return { ...s, good, state }
+}
+
+describe('panel app icons', () => {
+  it('serves an installed app icon with an ETag (304 when unchanged), 404 for an unknown app, 400 for a bad id', async () => {
+    await withDesk(async (d) => {
+      const { server, port } = await panel(d)
+      try {
+        const ok = await fetch(`http://127.0.0.1:${port}/api/icon/${SLACK}.png`)
+        assert.equal(ok.status, 200)
+        assert.equal(ok.headers.get('content-type'), 'image/png')
+        assert.match(ok.headers.get('cache-control') ?? '', /no-cache/)
+        assert.deepEqual(new Uint8Array(await ok.arrayBuffer()), PNG)
+        const etag = ok.headers.get('etag') ?? ''
+        assert.ok(etag)
+        const again = await fetch(`http://127.0.0.1:${port}/api/icon/${SLACK}.png`, {
+          headers: { 'if-none-match': etag },
+        })
+        assert.equal(again.status, 304, 'unchanged icon')
+        assert.equal((await fetch(`http://127.0.0.1:${port}/api/icon/${NOTION}.png`)).status, 404)
+        for (const bad of ['..%2Fetc.png', '.hidden.png', 'a%20b.png'])
+          assert.equal((await fetch(`http://127.0.0.1:${port}/api/icon/${bad}`)).status, 400, bad)
+      } finally {
+        server.close()
+      }
+    })
+  })
+})
+
+describe('panel handler security', () => {
+  it('rejects a bad Host, a missing or foreign Origin, a bad token, big bodies and non-objects', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port, handler, good } = await panel(d, { version: '9.9.9' })
+        try {
+          const health = await fetch(`http://127.0.0.1:${port}/api/health`)
+          assert.deepEqual(await health.json(), { app: 'deskset', version: '9.9.9' })
+
+          assert.equal((await request(port, 'GET', '/api/state', { host: 'evil.example:80' })).status, 403)
+          assert.equal((await request(port, 'GET', '/', { host: 'evil.example:80' })).status, 403)
+
+          const path = '/api/snapshot'
+          assert.equal((await post(port, path, {}, { 'x-deskset-token': handler.token })).status, 403)
+          assert.equal(
+            (await post(port, path, {}, { ...good, origin: 'http://evil.example' })).status,
+            403,
+            'foreign Origin',
+          )
+          assert.equal(
+            (await post(port, path, {}, { ...good, origin: `https://127.0.0.1:${port}` })).status,
+            403,
+            'https Origin is not http://<Host>',
+          )
+          assert.equal((await post(port, path, {}, { origin: good.origin })).status, 403, 'no token')
+          const stale = await post<{ code?: string }>(port, path, {}, { ...good, 'x-deskset-token': 'nope' })
+          assert.equal(stale.status, 403)
+          assert.equal(stale.body.code, 'bad-token')
+          // A page whose token went stale (the server restarted) gets the current one from api/session.
+          const session = await request(port, 'GET', '/api/session')
+          assert.deepEqual(JSON.parse(session.text), { token: handler.token })
+          assert.equal(
+            (await request(port, 'GET', '/api/session', { 'sec-fetch-site': 'cross-site' })).status,
+            403,
+          )
+          assert.equal((await post(port, path, 'x'.repeat(MAX_BODY_BYTES + 10), good)).status, 413)
+          assert.equal((await post(port, path, '[1]', good)).status, 400)
+          assert.equal((await post(port, path, { confirm: 'yes' }, good)).status, 400)
+          assert.equal((await request(port, 'GET', '/api/apply')).status, 405)
+          assert.equal((await request(port, 'DELETE', '/api/apply')).status, 405)
+          assert.equal((await post(port, '/api/nothing', {}, good)).status, 404)
+          assert.deepEqual(d.desk.calls, [], 'no refused request reached the desk')
+          assert.equal((await post(port, path, {}, good)).status, 200)
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it('serves the page with a nonce CSP that only same-origin pages may frame', async () => {
+    await withDesk(async (d) => {
+      const { server, port, handler } = await panel(d)
+      try {
+        const r = await request(port, 'GET', '/')
+        assert.equal(r.status, 200)
+        const csp = String(r.headers['content-security-policy'])
+        const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1]
+        assert.ok(nonce)
+        assert.match(csp, /default-src 'none'/)
+        assert.match(csp, /frame-ancestors 'self'/)
+        assert.match(csp, new RegExp(`style-src 'nonce-${nonce.replace(/[+/=]/g, '\\$&')}'`))
+        assert.equal(r.text.match(/<script nonce="/g)?.length, 1)
+        assert.ok(r.text.includes(`<style nonce="${nonce}">`))
+        assert.ok(r.text.includes(handler.token), 'the page carries the token for its POSTs')
+        assert.equal(r.headers['x-content-type-options'], 'nosniff')
+        assert.equal(r.headers['cache-control'], 'no-store')
+        const again = await request(port, 'GET', '/')
+        assert.notEqual(/nonce-([^']+)'/.exec(String(again.headers['content-security-policy']))?.[1], nonce)
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('answers false outside basePath and keeps its checks under it', async () => {
+    await withDesk(
+      async (d) => {
+        let handler: PanelHandler | undefined
+        const outer = createServer((req, res) => {
+          void handler!(req, res).then((done) => {
+            if (!done) {
+              res.writeHead(200)
+              res.end('outer app')
+            }
+          })
+        })
+        await new Promise<void>((r) => outer.listen(0, '127.0.0.1', r))
+        const port = (outer.address() as AddressInfo).port
+        const host = `deskset.localhost:${port}`
+        handler = createPanelHandler({
+          runtime: createRuntime(d.deps),
+          basePath: '/desk/',
+          allowedHosts: [host],
+        })
+        try {
+          const get = (path: string, hostHeader = host) => request(port, 'GET', path, { host: hostHeader })
+          assert.equal((await get('/other')).text, 'outer app')
+          assert.equal((await get('/desktop')).text, 'outer app', 'a sibling path is not under /desk')
+          const page = await get('/desk/')
+          assert.equal(page.status, 200)
+          assert.match(page.text, /"basePath":"\/desk"/)
+          assert.equal((await get('/desk')).status, 200)
+          assert.equal((await get('/desk/api/state', `127.0.0.1:${port}`)).status, 403)
+          const state = JSON.parse((await get('/desk/api/state')).text) as PanelState
+          assert.equal(state.layout, 'ok')
+          const headers = { host, origin: `http://${host}`, 'x-deskset-token': handler.token }
+          assert.equal((await post(port, '/desk/api/snapshot', {}, headers)).status, 200)
+          const cross = await post(
+            port,
+            '/desk/api/snapshot',
+            {},
+            { ...headers, origin: `http://127.0.0.1:${port}` },
+          )
+          assert.equal(cross.status, 403)
+        } finally {
+          await close(outer)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it('in read-only mode hides the write buttons and refuses every POST, previews included', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port, good, state } = await panel(d, { readOnly: true })
+        try {
+          for (const [path, body] of [
+            ['/api/apply', {}],
+            ['/api/snapshot', { confirm: false }],
+            ['/api/snapshot', { confirm: true }],
+            ['/api/doctor/fix', { confirm: false }],
+            ['/api/doctor/fix', { confirm: true }],
+          ] as const) {
+            const r = await post<{ code?: string }>(port, path, body, good)
+            assert.equal(r.status, 403, path)
+            assert.equal(r.body.code, 'read-only')
+          }
+          assert.deepEqual(d.desk.calls, [])
+          assert.equal(d.defaults.value('mru-spaces'), true)
+          assert.equal((await state()).readOnly, true)
+          const page = (await request(port, 'GET', '/')).text
+          assert.match(page, /"readOnly":true/)
+        } finally {
+          await close(server)
+        }
+      },
+      { layout, settingOn: true },
+    )
+  })
+
+  it('refuses an unsafe theme when the handler is created', () => {
+    assert.throws(
+      () =>
+        createPanelHandler({
+          runtime: createRuntime({ env: { HOME: '/h' } }),
+          allowedHosts: [],
+          theme: { light: { bg: 'red; } body { display: none' } },
+        }),
+      /light\.bg/,
+    )
+  })
+})
+
+describe('panel API', () => {
+  it('state: the Plan per Display, Desktop and Placement, plus the Doctor Findings, with HOME as ~', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, state } = await panel(d)
+        try {
+          const s = await state()
+          assert.equal(s.schemaVersion, 1)
+          assert.equal(s.app, 'deskset')
+          assert.equal(s.layout, 'ok')
+          assert.equal(s.layoutPath, '~/.config/deskset/layout.json')
+          assert.deepEqual(
+            s.plan?.displays.map((x) => [x.uuid, x.connected, x.desktopsFound]),
+            [
+              ['A', true, 2],
+              ['GONE', false, 0],
+            ],
+          )
+          assert.deepEqual(
+            s.plan?.displays.map((x) => x.desktops.map((k) => k.placements.map((p) => p.status))),
+            [[['ok'], ['open']], [['display-missing']]],
+          )
+          assert.ok(s.doctor?.findings.some((f) => f.id === 'display.GONE' && f.level === 'warn'))
+          assert.equal(s.fixable, false)
+          assert.ok(!JSON.stringify(s).includes(d.home), 'no absolute HOME path reaches the page')
+          assert.deepEqual(d.desk.calls, [], 'reading the state changes nothing')
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it('state: no layout, an invalid one and an unreadable desk each come back as their own state', async () => {
+    await withDesk(async (d) => {
+      const { server, state } = await panel(d)
+      try {
+        const s = await state()
+        assert.equal(s.layout, 'missing')
+        assert.equal(s.plan, undefined)
+        assert.ok(s.doctor?.findings.some((f) => f.id === 'layout' && /deskset snapshot/.test(f.fix ?? '')))
+      } finally {
+        await close(server)
+      }
+    })
+    await withDesk(
+      async (d) => {
+        const { server, state } = await panel(d)
+        try {
+          const s = await state()
+          assert.equal(s.layout, 'invalid')
+          assert.ok(s.layoutErrors?.length)
+        } finally {
+          await close(server)
+        }
+      },
+      { layout: '{"schemaVersion":1,"displays":"nope"}' },
+    )
+    await withDesk(
+      async (d) => {
+        d.desk.readState = async () => {
+          throw new Error('Hammerspoon does not answer')
+        }
+        const { server, state } = await panel(d)
+        try {
+          const s = await state()
+          assert.equal(s.layout, 'ok')
+          assert.equal(s.plan, undefined)
+          assert.match(s.planError ?? '', /Hammerspoon does not answer/)
+          assert.ok(s.doctor, 'Doctor still reports')
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it('apply: runs Apply over the runtime and returns the ApplyResult', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port, good } = await panel(d)
+        try {
+          const r = await post<ApplyResponse>(port, '/api/apply', {}, good)
+          assert.equal(r.status, 200)
+          assert.equal(r.body.layoutPath, '~/.config/deskset/layout.json')
+          assert.equal(r.body.result.returnedToStart, true)
+          assert.deepEqual(
+            r.body.result.displays.map((x) => x.desktops.map((k) => k.placements.map((p) => p.status))),
+            [[['ok'], ['opened']], [['display-missing']]],
+          )
+          assert.ok(d.desk.calls.includes(`open ${NOTION}`))
+        } finally {
+          await close(server)
+        }
+      },
+      { layout },
+    )
+  })
+
+  it('apply without a layout answers 400 with the next step', async () => {
+    await withDesk(async (d) => {
+      const { server, port, good } = await panel(d)
+      try {
+        const r = await post<{ error: string; code: string }>(port, '/api/apply', {}, good)
+        assert.equal(r.status, 400)
+        assert.equal(r.body.code, 'layout-missing')
+        assert.match(r.body.error, /run `deskset snapshot`/)
+        assert.deepEqual(d.desk.calls, [])
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('snapshot: a preview never writes, confirm writes, and a changed desk is shown again instead', async () => {
+    await withDesk(async (d) => {
+      const { server, port, good } = await panel(d)
+      try {
+        const preview = await post<SnapshotResponse>(port, '/api/snapshot', { confirm: false }, good)
+        assert.equal(preview.status, 200)
+        assert.equal(preview.body.previous, 'missing')
+        assert.equal(preview.body.written, false)
+        assert.deepEqual(preview.body.displays, [{ name: 'Built-in', desktops: 2, placements: 1 }])
+        await assert.rejects(readFile(d.layoutPath), 'the preview wrote nothing')
+
+        const wrote = await post<SnapshotResponse>(port, '/api/snapshot', { confirm: true }, good)
+        assert.equal(wrote.body.written, true)
+        assert.equal((JSON.parse(await readFile(d.layoutPath, 'utf8')) as Layout).displays.length, 1)
+
+        const same = await post<SnapshotResponse>(port, '/api/snapshot', { confirm: false }, good)
+        assert.equal(same.body.previous, 'ok')
+        assert.deepEqual(same.body.changes, [])
+        assert.equal(same.body.needsConfirm, false)
+
+        // A new window appears: the preview lists it, a write confirmed for another list is refused with the new one.
+        d.desk.displays[0]!.desktops[1]!.windows.push(win(7, NOTION, { appName: 'Notion' }))
+        const diff = await post<SnapshotResponse>(port, '/api/snapshot', { confirm: false }, good)
+        assert.equal(diff.body.needsConfirm, true)
+        assert.deepEqual(diff.body.changes, ['+ Built-in · Desktop 2: Notion'])
+        const before = await readFile(d.layoutPath, 'utf8')
+        const stale = await post<{ code: string; data: SnapshotResponse }>(
+          port,
+          '/api/snapshot',
+          { confirm: true, changes: ['- something else'] },
+          good,
+        )
+        assert.equal(stale.status, 409)
+        assert.equal(stale.body.code, 'changed')
+        assert.deepEqual(stale.body.data.changes, diff.body.changes)
+        assert.equal(await readFile(d.layoutPath, 'utf8'), before)
+
+        const ok = await post<SnapshotResponse>(
+          port,
+          '/api/snapshot',
+          { confirm: true, changes: diff.body.changes },
+          good,
+        )
+        assert.equal(ok.body.written, true)
+        assert.notEqual(await readFile(d.layoutPath, 'utf8'), before)
+        assert.deepEqual(d.desk.calls, [], 'Snapshot only reads the desk')
+      } finally {
+        await close(server)
+      }
+    })
+  })
+
+  it('doctor fix: the preview shows the command and changes nothing; confirm runs it like --fix --yes', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port, good, state } = await panel(d)
+        try {
+          assert.equal((await state()).fixable, true)
+          const preview = await post<FixResponse>(port, '/api/doctor/fix', { confirm: false }, good)
+          assert.equal(preview.status, 200)
+          assert.deepEqual(
+            preview.body.fixes.map((f) => [f.id, f.applied]),
+            [['settings.mru-spaces', false]],
+          )
+          assert.match(
+            preview.body.fixes[0]!.change,
+            /defaults write com\.apple\.dock mru-spaces -bool false/,
+          )
+          assert.equal(d.defaults.value('mru-spaces'), true)
+          assert.ok(!d.defaults.calls.some((c) => c.startsWith('defaults write') || c.startsWith('killall')))
+
+          const done = await post<FixResponse>(port, '/api/doctor/fix', { confirm: true }, good)
+          assert.equal(done.body.fixes[0]!.applied, true)
+          assert.equal(d.defaults.value('mru-spaces'), false)
+          assert.ok(done.body.findings.some((f) => f.id === 'settings.mru-spaces' && f.level === 'ok'))
+          assert.equal((await state()).fixable, false)
+          const again = await post<FixResponse>(port, '/api/doctor/fix', { confirm: true }, good)
+          assert.deepEqual(again.body.fixes, [])
+        } finally {
+          await close(server)
+        }
+      },
+      { layout, settingOn: true },
+    )
+  })
+})
+
+describe('panel server', () => {
+  it('serves on 127.0.0.1, shifts past a busy port and reuses a running deskset panel', async () => {
+    await withDesk(
+      async (d) => {
+        const blocker = createServer((_q, res) => res.end('busy'))
+        await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', r))
+        const busyPort = (blocker.address() as AddressInfo).port
+        const logs: string[] = []
+        const srv = await startPanelServer({
+          runtime: createRuntime(d.deps),
+          port: busyPort,
+          log: (s) => logs.push(s),
+        })
+        try {
+          assert.equal(srv.reused, false)
+          assert.match(srv.url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
+          assert.notEqual(srv.url, `http://127.0.0.1:${busyPort}/`)
+          assert.ok(logs.some((l) => l.includes('is busy')))
+          assert.match(await (await fetch(srv.url)).text(), /<title>deskset<\/title>/)
+          const s = (await (await fetch(`${srv.url}api/state`)).json()) as PanelState
+          assert.equal(s.layout, 'ok')
+          const port = Number(new URL(srv.url).port)
+          const again = await startPanelServer({ runtime: createRuntime(d.deps), port })
+          assert.equal(again.reused, true)
+          assert.equal(again.url, srv.url)
+        } finally {
+          await srv.close()
+          await close(blocker)
+        }
+      },
+      { layout },
+    )
+  })
+})
+
+describe('page', () => {
+  it('escapes injected data and references no external resources', () => {
+    assert.equal(jsonForScript({ a: '</script><!-- ' }).includes('</script>'), false)
+    const html = renderPage({ basePath: '/x', token: 'tok"</script>', nonce: 'n', version: '0.1.0' })
+    assert.equal(html.match(/<\/script>/g)?.length, html.match(/<script/g)?.length)
+    assert.doesNotMatch(html, /(src|href)="https?:\/\//)
+    // A refresh asked for while one runs is queued, not dropped.
+    assert.match(html, /if \(next\) return load\(next\)/)
+  })
+
+  it('puts host theme tokens into the nonce style, light before dark, and fixes the scheme on request', () => {
+    const style = pageStyles(
+      resolveTheme({
+        header: 'bar',
+        light: { primary: '#e1f0fb', radius: '10px' },
+        dark: { primary: '#123456' },
+      }),
+    )
+    assert.match(style, /:root \{ --primary: #e1f0fb; --radius: 10px; \}/)
+    const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
+    assert.ok(dark.indexOf('--primary: #5b54e8') < dark.indexOf('--primary: #123456'))
+    const html = renderPage({
+      basePath: '',
+      token: 't',
+      theme: resolveTheme({ colorScheme: 'light', header: 'bar' }),
+    })
+    assert.match(html, /<meta name="color-scheme" content="light">/)
+    assert.match(html, /<body class="header-bar">/)
+    assert.doesNotMatch(pageStyles(resolveTheme({ colorScheme: 'light' })), /prefers-color-scheme: dark/)
+  })
+})

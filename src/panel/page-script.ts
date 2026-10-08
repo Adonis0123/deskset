@@ -1,0 +1,739 @@
+// The Panel page's inline script. Pattern copied from sideby src/panel/page-script.ts (sideby ADR-0006: the Kit
+// starts as a copy): plain browser JavaScript in a string (no template literals inside, so String.raw keeps it
+// verbatim); the pure helpers from page-logic.ts are prepended so the tested code is the code that runs.
+import {
+  appHue,
+  arrangementMap,
+  autoRefresh,
+  canFix,
+  desktopCount,
+  diffKind,
+  displayRows,
+  mainView,
+  placementDetail,
+  placementName,
+  snapshotMode,
+  sortFindings,
+  statusChip,
+  summaryParts,
+  tally,
+  tileRects,
+} from './page-logic.ts'
+
+export const LOGIC_FUNCTIONS = [
+  appHue,
+  arrangementMap,
+  autoRefresh,
+  canFix,
+  desktopCount,
+  diffKind,
+  displayRows,
+  mainView,
+  placementDetail,
+  placementName,
+  snapshotMode,
+  sortFindings,
+  statusChip,
+  summaryParts,
+  tally,
+  tileRects,
+]
+
+const LOGIC = LOGIC_FUNCTIONS.map((fn) => fn.toString()).join('\n')
+
+const MAIN = String.raw`
+  const $ = (id) => document.getElementById(id)
+  const BOOT = JSON.parse($('deskset-boot').textContent)
+  const MESSAGES = JSON.parse($('deskset-i18n').textContent)
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  const S = {
+    state: null, sig: '', loadError: null, loading: false, loadedAt: 0,
+    // busy: 'apply' while Apply runs; applied: the last Apply result, shown in the cards until the next Refresh.
+    busy: null, applied: null, showPassed: false,
+  }
+
+  // ---------- preferences ----------
+  // Kept in localStorage, which can be missing or throw (private windows, blocked storage): every access is guarded.
+  const PREFS_KEY = 'deskset.panel.v1'
+  const CHOICES = { theme: ['system', 'light', 'dark'], lang: ['en', 'zh'] }
+  const prefs = loadPrefs()
+  function loadPrefs() {
+    let raw = {}
+    try { raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {} } catch {}
+    const p = { theme: 'system', lang: '' }
+    for (const k of Object.keys(CHOICES)) if (CHOICES[k].includes(raw[k])) p[k] = raw[k]
+    return p
+  }
+  function savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch {} }
+  let lang = prefs.lang || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en')
+
+  // ---------- text ----------
+  function t(key, vars) {
+    const table = MESSAGES[lang] || {}
+    let s = Object.hasOwn(table, key) ? table[key] : Object.hasOwn(MESSAGES.en, key) ? MESSAGES.en[key] : key
+    if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m))
+    return s
+  }
+  function tn(key, n, vars) { return t(key + (n === 1 ? '.one' : '.other'), Object.assign({ n }, vars)) }
+  function tm(msg) { return t(msg.key, msg.vars) }
+  const locale = () => (lang === 'zh' ? 'zh-CN' : 'en-US')
+  function clock(ms) { return new Date(ms).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) }
+
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag)
+    if (props) for (const k of Object.keys(props)) {
+      const v = props[k]
+      if (v === null || v === undefined || v === false) continue
+      if (k === 'class') el.className = v
+      else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v)
+      else el.setAttribute(k, v === true ? '' : String(v))
+    }
+    add(el, kids)
+    return el
+  }
+  function add(el, kid) {
+    if (kid === null || kid === undefined || kid === false) return
+    if (Array.isArray(kid)) { for (const k of kid) add(el, k); return }
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)))
+  }
+  // replaceChildren() would render null as the text "null"; route children through add(), which skips it.
+  function setKids(el, kids) {
+    el.replaceChildren()
+    add(el, kids)
+  }
+  function dots(parts) {
+    const out = []
+    for (const p of parts) {
+      if (p === null || p === undefined || p === false || p === '') continue
+      if (out.length) out.push(h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'))
+      out.push(p)
+    }
+    return out
+  }
+
+  const ICONS = {
+    refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+    play: 'M7 5l12 7-12 7z',
+    camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+    wrench: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4z',
+    sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+    moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+    monitor: 'M3 5h18v11H3zM8 20h8M12 16v4',
+    x: 'M6 6l12 12M18 6L6 18',
+  }
+  function icon(name) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('class', 'ic')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('focusable', 'false')
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', ICONS[name])
+    svg.append(path)
+    return svg
+  }
+  function spinner() { return h('span', { class: 'spin', 'aria-hidden': 'true' }) }
+
+  // ---------- server calls ----------
+  // The token is per server process: after deskset ui restarts, the first write gets 403 "bad-token". The page then
+  // fetches the new token from api/session and sends that same request once more; the server refused it before
+  // running it, so the retry cannot apply anything twice. A request that got no answer is never replayed.
+  let token = BOOT.token
+  function failure(message, code, data) {
+    const e = new Error(message)
+    e.code = code || ''
+    e.data = data === undefined ? null : data
+    return e
+  }
+  async function send(path, init) {
+    let res
+    try { res = await fetch(BOOT.basePath + path, Object.assign({ cache: 'no-store' }, init)) } catch {
+      throw failure(t('err.noAnswer'), 'no-answer')
+    }
+    let data = null
+    try { data = await res.json() } catch {}
+    return { res, data }
+  }
+  async function refreshToken() {
+    const { res, data } = await send('/api/session')
+    if (!res.ok || !data || typeof data.token !== 'string') throw failure(t('err.session'))
+    token = data.token
+  }
+  async function api(path, body) {
+    for (let attempt = 0; ; attempt++) {
+      const init = body === undefined ? {} : {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-deskset-token': token },
+        body: JSON.stringify(body),
+      }
+      const { res, data } = await send(path, init)
+      if (res.ok) return data
+      if (res.status === 403 && data && data.code === 'bad-token') {
+        if (attempt === 0) { await refreshToken(); continue }
+        throw failure(t('err.expired'))
+      }
+      const msg = (data && data.error) || 'request failed (' + res.status + ')'
+      // 4xx messages are written for people (what is wrong, what to do); 5xx ones are internal, so they get a lead-in.
+      if (res.status >= 500) throw failure(t('err.server', { msg }))
+      throw failure(msg.charAt(0).toUpperCase() + msg.slice(1), data && data.code, data && data.data)
+    }
+  }
+
+  // ---------- toasts ----------
+  const toasts = []
+  // The toast stack is a manual popover so it sits in the top layer, above an open dialog's backdrop.
+  function raiseToasts() {
+    const el = $('toasts')
+    if (typeof el.showPopover !== 'function') return
+    try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover() } catch {}
+  }
+  function toast(text, opts) {
+    opts = opts || {}
+    const kind = opts.kind || 'ok'
+    const ms = Math.max(2500, Math.min(9000, 1800 + text.length * 40 + (kind === 'fail' ? 2000 : 0)))
+    const old = toasts.find((x) => x.text === text || (opts.key && x.key === opts.key))
+    if (old) dismiss(old)
+    const item = { text, key: opts.key || null }
+    item.el = h('div', { class: 'toast toast-' + kind, role: kind === 'fail' ? 'alert' : null },
+      h('span', { class: 'toast-dot', 'aria-hidden': 'true' }),
+      h('span', { class: 'toast-text' }, text),
+      h('button', { class: 'toast-x', type: 'button', 'aria-label': t('btn.dismiss'), onclick: () => dismiss(item) }, icon('x')))
+    item.el.addEventListener('mouseenter', () => clearTimeout(item.timer))
+    item.el.addEventListener('mouseleave', () => { item.timer = setTimeout(() => dismiss(item), 2500) })
+    toasts.push(item)
+    $('toasts').append(item.el)
+    raiseToasts()
+    while (toasts.length > 3) dismiss(toasts[0])
+    item.timer = setTimeout(() => dismiss(item), ms)
+  }
+  function dismiss(item) {
+    clearTimeout(item.timer)
+    const i = toasts.indexOf(item)
+    if (i >= 0) toasts.splice(i, 1)
+    item.el.remove()
+  }
+
+  // ---------- header ----------
+  function renderTop() {
+    const busy = S.loading
+    const text = S.loading && !S.state ? t('top.loading') : busy ? t('top.refreshing') : S.loadedAt ? t('top.updated', { at: clock(S.loadedAt) }) : ''
+    $('updated').textContent = text
+    const refresh = $('refresh')
+    refresh.disabled = busy || Boolean(S.busy)
+    refresh.classList.toggle('is-spinning', busy)
+    if (busy) refresh.setAttribute('aria-busy', 'true'); else refresh.removeAttribute('aria-busy')
+  }
+  function renderStatic() {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+    for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.getAttribute('data-i18n'))
+    $('refresh').setAttribute('aria-label', t('top.refresh'))
+    const lb = $('lang')
+    lb.textContent = lang === 'zh' ? 'EN' : '中文'
+    lb.setAttribute('aria-label', t('top.language'))
+    lb.title = t('top.language')
+    const tb = $('theme')
+    tb.hidden = BOOT.colorScheme !== 'auto'
+    setKids(tb, icon(prefs.theme === 'light' ? 'sun' : prefs.theme === 'dark' ? 'moon' : 'monitor'))
+    tb.title = t('theme.' + prefs.theme)
+    tb.setAttribute('aria-label', t('theme.' + prefs.theme))
+  }
+  function applyTheme() {
+    if (BOOT.colorScheme !== 'auto') return
+    if (prefs.theme === 'system') document.documentElement.removeAttribute('data-theme')
+    else document.documentElement.setAttribute('data-theme', prefs.theme)
+  }
+
+  // ---------- banners, actions, summary ----------
+  function shownDisplays() {
+    if (S.applied) return S.applied.result.displays
+    return S.state && S.state.plan ? S.state.plan.displays : null
+  }
+  function summaryText(displays) { return summaryParts(tally(displays)).map(tm).join(', ') }
+  function renderBanners() {
+    const out = []
+    if (S.loadError && S.state) out.push(h('div', { class: 'banner banner-fail', role: 'alert' },
+      h('div', null, h('b', null, t('banner.loadFailed') + ' '), S.loadError.message),
+      h('button', { class: 'btn btn-sm', type: 'button', onclick: () => load() }, t('btn.retry'))))
+    if (BOOT.readOnly) out.push(h('div', { class: 'banner banner-quiet' }, h('div', { class: 'muted small' }, t('banner.readOnly'))))
+    if (S.busy === 'apply') out.push(h('div', { class: 'banner banner-busy', role: 'status' }, spinner(), h('div', null, t('busy.apply'))))
+    else if (S.applied) {
+      const c = tally(S.applied.result.displays)
+      const bad = (c.timeout || 0) + (c.failed || 0) > 0 || !S.applied.result.returnedToStart
+      out.push(h('div', { class: 'banner ' + (bad ? 'banner-warn' : 'banner-quiet'), role: 'status' },
+        h('div', null, t('desk.applied', { at: clock(S.applied.at) }),
+          S.applied.result.returnedToStart ? null : h('div', null, h('b', null, t('desk.notReturned'))))))
+    }
+    setKids($('banners'), out)
+  }
+  function renderActions() {
+    const box = $('actions')
+    box.hidden = BOOT.readOnly || !S.state
+    if (box.hidden) return
+    const busy = Boolean(S.busy)
+    const view = mainView(S.state, S.loadError, S.loading)
+    const applying = S.busy === 'apply'
+    const fixable = S.state.fixable || canFix(S.state.doctor && S.state.doctor.findings)
+    setKids(box, [
+      h('button', { id: 'act-apply', class: 'btn btn-primary', type: 'button', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, onclick: runApply },
+        applying ? spinner() : icon('play'), applying ? t('act.applying') : t('act.apply')),
+      h('button', { id: 'act-snapshot', class: 'btn', type: 'button', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
+      fixable ? h('button', { id: 'act-fix', class: 'btn', type: 'button', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
+    ])
+  }
+  function renderMeta() {
+    if (!S.state) { setKids($('meta'), null); return }
+    const displays = shownDisplays()
+    const parts = displays ? summaryParts(tally(displays)) : []
+    const bad = parts.some((p) => p.key === 'sum.failed' || p.key === 'sum.timeout')
+    const warn = parts.some((p) => p.key !== 'sum.ok' && p.key !== 'sum.opened' && p.key !== 'sum.allOk')
+    setKids($('meta'), dots([
+      h('span', null, t('act.layout') + ' ', h('code', null, S.state.layoutPath)),
+      parts.length ? h('span', { class: 'summary-line ' + (bad ? 'lvl-fail' : warn ? 'lvl-warn' : 'lvl-ok') }, parts.map(tm).join(', ')) : null,
+    ]))
+  }
+
+  // ---------- checks ----------
+  function findingRow(f) {
+    const lvl = f.level === 'fail' ? 'fail' : f.level === 'warn' ? 'warn' : 'ok'
+    return h('li', { class: 'finding lvl-' + lvl },
+      h('span', { class: 'dot dot-' + lvl, 'aria-hidden': 'true' }),
+      h('div', { class: 'finding-body' },
+        h('div', null, h('span', { class: 'sr-only' }, t('lvl.' + lvl) + ': '), f.message),
+        f.fix && f.level !== 'ok' ? h('div', { class: 'finding-fix' }, h('b', null, t('doc.fixLabel') + ' '), f.fix) : null,
+        h('div', { class: 'finding-id' }, f.id)))
+  }
+  function renderChecks() {
+    const status = $('checks-status')
+    if (!S.state) {
+      if (S.loadError) { setKids($('findings'), null); setKids(status, null) }
+      return
+    }
+    if (S.state.doctorError) {
+      setKids(status, null)
+      setKids($('findings'), h('div', { class: 'note note-fail', role: 'alert' }, t('doc.failed', { msg: S.state.doctorError })))
+      return
+    }
+    const findings = sortFindings(S.state.doctor.findings)
+    const issues = findings.filter((f) => f.level !== 'ok')
+    const passed = findings.filter((f) => f.level === 'ok')
+    const fails = issues.filter((f) => f.level === 'fail').length
+    const warns = issues.length - fails
+    setKids(status, issues.length
+      ? [fails ? h('span', { class: 'chip chip-fail' }, tn('doc.fail', fails)) : null, warns ? h('span', { class: 'chip chip-warn' }, tn('doc.warn', warns)) : null]
+      : h('span', { class: 'chip chip-ok' }, t('doc.allOk')))
+    const shown = S.showPassed ? issues.concat(passed) : issues
+    setKids($('findings'), [
+      shown.length ? h('ul', { class: 'findings' }, shown.map(findingRow)) : null,
+      passed.length ? h('div', { class: issues.length || S.showPassed ? 'more-findings' : null },
+        h('button', { class: 'link-btn', type: 'button', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; renderChecks() } },
+          S.showPassed ? t('doc.hidePassed') : tn('doc.showPassed', passed.length))) : null,
+    ])
+  }
+
+  // ---------- desk ----------
+  // Drawn like Mission Control: each Display is a row of Desktop thumbnails, each Placement a window on its
+  // Desktop with the app's icon. Window places come from tileRects() and are a sketch, not real frames.
+  // One blue-teal wallpaper for every Desktop, shifted slightly per Desktop so neighbours still differ.
+  const WALLPAPER_HUES = [192, 204, 184, 212, 196, 188, 208]
+  // ?v=2: icons answered before ETags were cached by browsers for a day; a new URL skips those copies.
+  const noIcon = new Set()
+  function appTile(app, name, cls) {
+    const glyph = () => {
+      const g = h('span', { class: cls + ' glyph', 'aria-hidden': 'true' }, (name || app).trim().charAt(0).toUpperCase() || '?')
+      g.style.setProperty('--hue', String(appHue(app)))
+      return g
+    }
+    if (noIcon.has(app)) return glyph()
+    const img = h('img', { class: cls, alt: '', src: BOOT.basePath + '/api/icon/' + encodeURIComponent(app) + '.png?v=2', draggable: 'false' })
+    img.addEventListener('error', () => { noIcon.add(app); img.replaceWith(glyph()) }, { once: true })
+    return img
+  }
+  function deviceIcon(builtIn) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('class', 'device')
+    svg.setAttribute('aria-hidden', 'true')
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', builtIn ? 'M5 6.5A1.5 1.5 0 0 1 6.5 5h11A1.5 1.5 0 0 1 19 6.5V16H5zM2.5 16h19l-1 2.5h-17z' : 'M3.5 5.5A1.5 1.5 0 0 1 5 4h14a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 19 17H5a1.5 1.5 0 0 1-1.5-1.5zM12 17v3M8 20h8')
+    svg.append(path)
+    return svg
+  }
+  const CHECK = 'M5 12.5l4.5 4.5L19 7.5'
+  function badge(level) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', level === 'ok' ? CHECK : level === 'accent' ? 'M12 6v12M6 12h12' : level === 'fail' ? 'M7 7l10 10M17 7L7 17' : 'M12 6v7M12 17.5v.5')
+    svg.append(path)
+    return h('span', { class: 'win-badge' }, svg)
+  }
+  function windowTile(r, rect, display) {
+    const chip = statusChip(r, display)
+    const detail = placementDetail(r.placement)
+    const name = placementName(r.placement)
+    // The server's error already says what to do; the generic tip is only for statuses without one.
+    const tip = [name + ' · ' + tm(chip), r.error || (chip.tip ? t(chip.tip) : '')].filter(Boolean).join('\n')
+    const showState = chip.level !== 'ok'
+    const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'data-app': r.placement.app },
+      h('span', { class: 'win-bar', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+      h('span', { class: 'win-body' },
+        appTile(r.placement.app, name, 'win-icon'),
+        h('span', { class: 'win-name' }, name),
+        detail ? h('span', { class: 'win-detail' }, detail) : null,
+        showState ? h('span', { class: 'win-state' }, tm(chip)) : null),
+      badge(chip.level),
+      showState ? null : h('span', { class: 'sr-only' }, ' · ' + tm(chip)))
+    el.style.left = rect.x + '%'
+    el.style.top = rect.y + '%'
+    el.style.width = rect.w + '%'
+    el.style.height = rect.h + '%'
+    return el
+  }
+  // Apps open on the Desktop that its Placements do not name, like a small Dock at the bottom.
+  function dock(others) {
+    const MAX = 6
+    const names = others.map((o) => o.name).join(', ')
+    return h('div', { class: 'dock', title: t('desk.othersTip', { apps: names }) },
+      h('span', { class: 'sr-only' }, t('desk.othersTip', { apps: names })),
+      others.slice(0, MAX).map((o) => appTile(o.app, o.name, 'dock-icon')),
+      others.length > MAX ? h('span', { class: 'dock-more', 'aria-hidden': 'true' }, '+' + (others.length - MAX)) : null)
+  }
+  function desktopThumb(d, desk) {
+    const missing = d.connected && desk.spaceId === undefined
+    const current = d.connected && d.currentDesktop === desk.index
+    const others = desk.others || []
+    const rects = tileRects(desk.placements.length, others.length ? 16 : 0)
+    const screen = h('div', { class: 'thumb' + (missing ? ' thumb-missing' : '') },
+      h('span', { class: 'menubar', 'aria-hidden': 'true' }),
+      desk.placements.length
+        ? h('ul', { class: 'wins' }, desk.placements.map((r, i) => windowTile(r, rects[i], d.uuid)))
+        : h('span', { class: 'thumb-empty' }, t('desk.empty')),
+      others.length ? dock(others) : null,
+      missing ? h('span', { class: 'thumb-flag', title: t('stTip.desktopMissing') }, t('desk.desktopAbsent')) : null)
+    screen.style.setProperty('--hue', String(WALLPAPER_HUES[(desk.index - 1) % WALLPAPER_HUES.length]))
+    if (d.frame) screen.style.aspectRatio = d.frame.width + ' / ' + d.frame.height
+    const n = desk.placements.length
+    return h('section', { class: 'space' + (current ? ' is-current' : ''), 'aria-label': t('desk.desktop', { n: desk.index }) },
+      screen,
+      h('div', { class: 'space-cap' },
+        h('b', null, t('desk.desktop', { n: desk.index })),
+        current ? h('span', { class: 'chip chip-accent' }, t('desk.current')) : null,
+        n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null))
+  }
+  function displayCard(d) {
+    const count = desktopCount(d)
+    const builtIn = d.builtIn === undefined ? /built-?in/i.test(d.name) : d.builtIn
+    return h('article', { class: 'card display' + (d.connected ? '' : ' card-off') + (builtIn ? ' is-builtin' : ''), 'data-uuid': d.uuid },
+      h('div', { class: 'card-head' },
+        deviceIcon(builtIn),
+        h('h3', { title: d.uuid }, d.name),
+        h('span', { class: 'chip ' + (d.connected ? 'chip-ok' : '') }, h('span', { class: 'dot' + (d.connected ? ' dot-ok' : '') }), d.connected ? t('desk.connected') : t('desk.notConnected')),
+        h('span', { class: 'count' + (count.key === 'desk.countMissing' ? ' lvl-warn' : '') }, tm(count))),
+      h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))))
+  }
+  // The Displays as System Settings > Displays arranges them; a click scrolls to that Display's row.
+  function arrangement(displays) {
+    const placed = displays.filter((d) => d.connected && d.frame)
+    if (placed.length < 2) return null
+    const map = arrangementMap(placed.map((d) => d.frame))
+    const maxH = 150
+    const maxW = 320
+    const width = Math.min(maxW, maxH * map.ratio)
+    const box = h('div', { class: 'arr-box' }, placed.map((d, i) => {
+      const r = map.rects[i]
+      const main = d.frame.x === 0 && d.frame.y === 0
+      const el = h('button', { class: 'arr-screen' + (main ? ' is-main' : ''), type: 'button', title: d.name + (d.currentDesktop ? ' · ' + t('desk.desktop', { n: d.currentDesktop }) : ''),
+        onclick: () => { const card = document.querySelector('[data-uuid="' + CSS.escape(d.uuid) + '"]'); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' }) } },
+        main ? h('span', { class: 'arr-menubar', 'aria-hidden': 'true' }) : null,
+        h('span', { class: 'arr-name' }, d.name),
+        d.currentDesktop ? h('span', { class: 'arr-desk' }, t('desk.desktop', { n: d.currentDesktop })) : null)
+      el.style.left = r.x + '%'
+      el.style.top = r.y + '%'
+      el.style.width = r.w + '%'
+      el.style.height = r.h + '%'
+      return el
+    }))
+    box.style.width = Math.round(width) + 'px'
+    box.style.height = Math.round(width / map.ratio) + 'px'
+    return h('figure', { class: 'arr', title: t('desk.arrangementTip') },
+      h('figcaption', { class: 'small muted' }, t('desk.arrangement')), box)
+  }
+  function legend() {
+    const item = (level, key) => h('span', { class: 'legend-item win lvl-' + level }, badge(level), t(key))
+    return h('div', { class: 'legend-wrap' },
+      h('p', { class: 'desk-intro small muted' }, t('desk.intro')),
+      h('div', { class: 'legend small muted' },
+        item('ok', 'legend.ok'), item('accent', 'legend.open'), item('warn', 'legend.misplaced'), item('fail', 'legend.failed'),
+        h('span', { class: 'legend-item' }, h('span', { class: 'legend-dock', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), t('legend.others'))))
+  }
+  function stateBlock(cls, title, kids) {
+    return h('div', { class: 'empty ' + cls, role: cls === 'empty-fail' ? 'alert' : null }, h('h3', null, title), kids)
+  }
+  function retryButton() { return h('button', { class: 'btn', type: 'button', onclick: () => load() }, t('btn.retry')) }
+  function snapshotButton(primary) {
+    return BOOT.readOnly
+      ? h('p', { class: 'muted' }, t('view.emptyCli'))
+      : h('button', { class: 'btn' + (primary ? ' btn-primary' : ''), type: 'button', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
+  }
+  function renderDesk() {
+    const box = $('desk')
+    const view = mainView(S.state, S.loadError, S.loading)
+    box.setAttribute('aria-busy', view === 'loading' ? 'true' : 'false')
+    if (view === 'loading') return
+    let out
+    if (view === 'error') out = stateBlock('empty-fail', t('view.loadFailed'), [h('p', null, S.loadError.message), retryButton()])
+    else if (view === 'empty') out = stateBlock('', t('view.emptyTitle'), [h('p', { class: 'muted' }, t('view.emptyBody')), snapshotButton(true)])
+    else if (view === 'invalid') out = stateBlock('empty-fail', t('view.invalidTitle'), [
+      h('ul', null, (S.state.layoutErrors || []).map((e) => h('li', null, e))),
+      h('p', null, t('view.invalidBody', { path: S.state.layoutPath })), snapshotButton(false)])
+    else if (view === 'unreadable') out = stateBlock('empty-fail', t('view.unreadableTitle'), [h('p', null, S.state.layoutError || ''), retryButton()])
+    else if (view === 'desk-error') out = stateBlock('empty-fail', t('view.deskTitle'), [h('p', null, S.state.planError || ''), h('p', null, t('view.deskBody')), retryButton()])
+    else {
+      const displays = shownDisplays()
+      out = displays.length
+        ? h('div', { class: 'cards' },
+          h('div', { class: 'desk-top' }, arrangement(displays), legend()),
+          displayRows(displays).map((row) => {
+            const el = h('div', { class: 'display-row' }, row.map((i) => displayCard(displays[i])))
+            el.style.setProperty('--n', String(row.length))
+            return el
+          }))
+        : h('div', { class: 'note' }, t('desk.noDisplays'))
+    }
+    setKids(box, out)
+  }
+
+  // ---------- dialogs ----------
+  const dlg = { el: null, kind: null, busy: false }
+  function ensureDialog() {
+    if (dlg.el) return dlg.el
+    dlg.el = h('dialog', { class: 'dialog', 'aria-labelledby': 'dlg-title' })
+    dlg.el.addEventListener('cancel', (e) => { if (dlg.busy) e.preventDefault() })
+    dlg.el.addEventListener('click', (e) => { if (e.target === dlg.el && !dlg.busy) dlg.el.close() })
+    dlg.el.addEventListener('close', () => { dlg.kind = null })
+    document.body.append(dlg.el)
+    return dlg.el
+  }
+  function dialogFrame(title, body, foot) {
+    setKids(dlg.el, [
+      h('div', { class: 'dlg-head' },
+        h('h2', { id: 'dlg-title' }, title),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('btn.close'), disabled: dlg.busy, onclick: () => dlg.el.close() }, icon('x'))),
+      h('div', { class: 'dlg-body' }, body),
+      foot ? h('div', { class: 'dlg-foot' }, foot) : null,
+    ])
+  }
+  function showDialog(kind) {
+    const el = ensureDialog()
+    dlg.kind = kind
+    if (!el.open) { el.showModal(); raiseToasts() }
+  }
+  function cancelButton(label) {
+    return h('button', { class: 'btn btn-ghost', type: 'button', disabled: dlg.busy, onclick: () => dlg.el.close() }, label || t('btn.cancel'))
+  }
+  function loadingBody(key) { return h('p', { class: 'muted' }, spinner(), ' ', t(key)) }
+  function errorBody(err, retry) {
+    return h('div', { class: 'note note-fail', role: 'alert' }, h('span', null, err.message),
+      retry ? h('button', { class: 'btn btn-sm', type: 'button', onclick: retry }, t('btn.retry')) : null)
+  }
+
+  // Snapshot: preview first (never writes), then write what the viewer saw. If the desk moved on in between, the
+  // server answers 409 "changed" with the new preview, which replaces the old one here.
+  const snap = { data: null, error: null, loading: false, writing: false, changed: false }
+  async function openSnapshot() {
+    if (S.busy) return
+    Object.assign(snap, { data: null, error: null, loading: true, writing: false, changed: false })
+    showDialog('snapshot')
+    renderSnapshot()
+    try { snap.data = await api('/api/snapshot', { confirm: false }) } catch (e) { snap.error = e }
+    snap.loading = false
+    if (dlg.kind === 'snapshot') renderSnapshot()
+  }
+  function renderSnapshot() {
+    if (snap.loading) { dialogFrame(t('snap.title'), loadingBody('snap.reading'), cancelButton()); return }
+    if (!snap.data) { dialogFrame(t('snap.title'), errorBody(snap.error, openSnapshot), cancelButton(t('btn.close'))); return }
+    const d = snap.data
+    const mode = snapshotMode(d)
+    const body = []
+    if (snap.changed) body.push(h('div', { class: 'note note-warn', role: 'status' }, t('snap.changed')))
+    if (snap.error) body.push(errorBody(snap.error))
+    if (mode === 'new') {
+      body.push(h('p', null, t('snap.new', { path: d.path })))
+      body.push(h('ul', { class: 'plain-list' }, d.displays.map((x) => h('li', null, t('snap.displayLine', { name: x.name, desktops: x.desktops, apps: x.placements })))))
+    } else if (mode === 'same') body.push(h('p', null, t('snap.same', { path: d.path })))
+    else {
+      body.push(h('p', null, t('snap.changes', { path: d.path })))
+      body.push(h('pre', { class: 'diff' }, d.changes.map((l) => h('span', { class: diffKind(l) || null }, l))))
+      if (d.previous === 'ok') body.push(h('p', { class: 'muted small' }, t('snap.keepIgnore')))
+    }
+    if (mode !== 'same') body.push(h('p', { class: 'muted small' }, t(mode === 'new' ? 'snap.cliNew' : 'snap.cli')))
+    const foot = mode === 'same'
+      ? [cancelButton(t('btn.close'))]
+      : [cancelButton(), h('button', { id: 'snap-confirm', class: 'btn btn-primary', type: 'button', disabled: snap.writing, 'aria-busy': snap.writing ? 'true' : null, onclick: confirmSnapshot },
+          snap.writing ? [spinner(), t('snap.writing')] : mode === 'new' ? t('snap.write') : t('snap.writeChanges'))]
+    dialogFrame(t('snap.title'), body, foot)
+  }
+  async function confirmSnapshot() {
+    snap.writing = true
+    snap.error = null
+    dlg.busy = true
+    renderSnapshot()
+    try {
+      await api('/api/snapshot', { confirm: true, changes: snap.data.changes })
+      dlg.busy = false
+      snap.writing = false
+      dlg.el.close()
+      toast(t('toast.snapWritten'))
+      load({ clearApplied: true })
+      return
+    } catch (e) {
+      if (e.code === 'changed' && e.data) { snap.data = e.data; snap.changed = true } else snap.error = e
+    }
+    dlg.busy = false
+    snap.writing = false
+    if (dlg.kind === 'snapshot') renderSnapshot()
+  }
+
+  // Fix settings: the same two steps as deskset doctor --fix, then --fix --yes.
+  const fx = { data: null, error: null, loading: false, applying: false }
+  async function openFix() {
+    if (S.busy) return
+    Object.assign(fx, { data: null, error: null, loading: true, applying: false })
+    showDialog('fix')
+    renderFix()
+    try { fx.data = await api('/api/doctor/fix', { confirm: false }) } catch (e) { fx.error = e }
+    fx.loading = false
+    if (dlg.kind === 'fix') renderFix()
+  }
+  function renderFix() {
+    if (fx.loading) { dialogFrame(t('fix.title'), loadingBody('fix.checking'), cancelButton()); return }
+    if (!fx.data) { dialogFrame(t('fix.title'), errorBody(fx.error, openFix), cancelButton(t('btn.close'))); return }
+    const fixes = fx.data.fixes
+    if (!fixes.length) { dialogFrame(t('fix.title'), h('p', null, t('fix.nothing')), cancelButton(t('btn.close'))); return }
+    const changes = fixes.map((f) => f.change).filter((c, i, all) => all.indexOf(c) === i)
+    const ids = fixes.map((f) => f.id)
+    const what = fx.data.findings.filter((f) => ids.includes(f.id))
+    dialogFrame(t('fix.title'), [
+      fx.error ? errorBody(fx.error) : null,
+      h('p', null, t('fix.body')),
+      what.length ? h('ul', { class: 'plain-list' }, what.map((f) => h('li', null, f.message))) : null,
+      h('p', null, t('fix.will')),
+      changes.map((c) => h('code', { class: 'cmd' }, c)),
+      h('p', { class: 'muted small' }, t('fix.cli')),
+    ], [cancelButton(), h('button', { id: 'fix-confirm', class: 'btn btn-primary', type: 'button', disabled: fx.applying, 'aria-busy': fx.applying ? 'true' : null, onclick: confirmFix },
+      fx.applying ? [spinner(), t('fix.applying')] : t('fix.apply'))])
+  }
+  async function confirmFix() {
+    fx.applying = true
+    fx.error = null
+    dlg.busy = true
+    renderFix()
+    try {
+      await api('/api/doctor/fix', { confirm: true })
+      dlg.busy = false
+      fx.applying = false
+      dlg.el.close()
+      toast(t('toast.fixed'))
+      load()
+      return
+    } catch (e) { fx.error = e }
+    dlg.busy = false
+    fx.applying = false
+    if (dlg.kind === 'fix') renderFix()
+  }
+
+  // ---------- Apply ----------
+  // Apply can take about 30 s; every action button stays disabled until it ends, and the cards then show its result.
+  async function runApply() {
+    if (S.busy) return
+    S.busy = 'apply'
+    renderAll()
+    try {
+      const run = await api('/api/apply', {})
+      S.applied = { result: run.result, at: Date.now() }
+      const c = tally(run.result.displays)
+      toast(t('toast.applied', { parts: summaryText(run.result.displays) }), { kind: (c.timeout || 0) + (c.failed || 0) ? 'warn' : 'ok' })
+    } catch (e) {
+      toast(t('toast.applyFailed', { msg: e.message }), { kind: 'fail' })
+    }
+    S.busy = null
+    renderAll()
+    load()
+  }
+
+  // ---------- loading ----------
+  function renderAll() { renderTop(); renderBanners(); renderActions(); renderMeta(); renderChecks(); renderDesk() }
+  // A load asked for while one runs is queued, never dropped, so a change made meanwhile always ends up on screen.
+  let queued = null
+  async function load(opts) {
+    opts = opts || {}
+    if (S.loading) {
+      queued = { announce: Boolean((queued && queued.announce) || opts.announce), clearApplied: Boolean((queued && queued.clearApplied) || opts.clearApplied), quiet: Boolean((!queued || queued.quiet) && opts.quiet) }
+      return
+    }
+    S.loading = true
+    if (!opts.quiet) renderTop()
+    let state = null
+    let error = null
+    try { state = await api('/api/state') } catch (e) { error = e }
+    // An automatic refresh that finds the same desk only updates the time, so the page does not flicker and keeps
+    // keyboard focus and open tooltips.
+    const sig = state ? JSON.stringify(Object.assign({}, state, { generatedAt: '' })) : ''
+    const same = Boolean(opts.quiet && state && sig === S.sig && !(opts.clearApplied && S.applied))
+    if (state) {
+      S.state = state
+      S.sig = sig
+      S.loadError = null
+      S.loadedAt = Date.now()
+      if (opts.clearApplied) S.applied = null
+    } else if (!opts.quiet || !S.state) S.loadError = error
+    S.loading = false
+    const next = queued
+    queued = null
+    if (next) return load(next)
+    if (same || (opts.quiet && !state && S.state)) renderTop()
+    else renderAll()
+    if (opts.announce) {
+      if (state) toast(t('toast.refreshed'), { kind: 'plain', key: 'refresh' })
+      else toast(t('toast.refreshFailed', { msg: error.message }), { kind: 'fail', key: 'refresh' })
+    }
+  }
+
+  // ---------- start ----------
+  $('ver').textContent = BOOT.version ? 'v' + BOOT.version : ''
+  $('refresh').addEventListener('click', () => load({ announce: true, clearApplied: true }))
+  // Live while visible: right away when the page comes back, then every few seconds (autoRefresh decides).
+  const AUTO_REFRESH_MS = 5000
+  const KEEP_APPLIED_MS = 15000
+  function tick() {
+    const next = autoRefresh({ hidden: document.hidden, loading: S.loading, busy: S.busy, appliedAt: S.applied ? S.applied.at : null, now: Date.now(), keepAppliedMs: KEEP_APPLIED_MS })
+    if (next !== 'skip') load({ quiet: true, clearApplied: next === 'refresh-clear' })
+  }
+  setInterval(tick, AUTO_REFRESH_MS)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() })
+  window.addEventListener('focus', tick)
+  $('lang').addEventListener('click', () => {
+    lang = lang === 'zh' ? 'en' : 'zh'
+    prefs.lang = lang
+    savePrefs()
+    renderStatic()
+    renderAll()
+    if (dlg.kind === 'snapshot') renderSnapshot()
+    else if (dlg.kind === 'fix') renderFix()
+  })
+  $('theme').addEventListener('click', () => {
+    const order = CHOICES.theme
+    prefs.theme = order[(order.indexOf(prefs.theme) + 1) % order.length]
+    savePrefs()
+    applyTheme()
+    renderStatic()
+    toast(t('theme.' + prefs.theme), { key: 'theme', kind: 'plain' })
+  })
+  applyTheme()
+  renderStatic()
+  load()
+`
+
+/** The page script: the tested helpers, then the page logic, in one strict-mode function. */
+export const PAGE_SCRIPT = `(() => {\n  'use strict'\n${LOGIC}\n${MAIN}})()\n`

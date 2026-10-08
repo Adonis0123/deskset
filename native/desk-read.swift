@@ -1,0 +1,111 @@
+// Prints the desk as JSON: every Display, its Desktops in Mission Control order, and the windows on each
+// (in front-to-back order).
+// Reading needs no Accessibility permission. Window titles are empty unless the calling process has
+// Screen Recording permission; deskset does not rely on them.
+// CGSCopyManagedDisplaySpaces and CGSCopySpacesForWindows are private but read-only, and still work on macOS 27.
+import Cocoa
+
+typealias CGSConnection = Int32
+@_silgen_name("_CGSDefaultConnection") func _CGSDefaultConnection() -> CGSConnection
+@_silgen_name("CGSCopyManagedDisplaySpaces") func CGSCopyManagedDisplaySpaces(_ cid: CGSConnection) -> CFArray
+@_silgen_name("CGSCopySpacesForWindows") func CGSCopySpacesForWindows(_ cid: CGSConnection, _ mask: Int32, _ wids: CFArray) -> CFArray
+
+let cid = _CGSDefaultConnection()
+
+// Frames are CGDisplayBounds: global points, origin at the top left of the main display, y going down, the same
+// arrangement System Settings > Displays shows.
+var screens: [String: (name: String, builtIn: Bool, frame: CGRect)] = [:]
+for screen in NSScreen.screens {
+  guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { continue }
+  let uuid = CFUUIDCreateString(nil, CGDisplayCreateUUIDFromDisplayID(number).takeRetainedValue())! as String
+  screens[uuid] = (screen.localizedName, CGDisplayIsBuiltin(number) != 0, CGDisplayBounds(number))
+}
+
+// User Desktops have type 0; fullscreen-app Spaces (type 4) are not Desktops.
+var spaceOwner: [Int: (display: String, index: Int)] = [:]
+var displays: [[String: Any]] = []
+for entry in CGSCopyManagedDisplaySpaces(cid) as? [[String: Any]] ?? [] {
+  var uuid = entry["Display Identifier"] as? String ?? ""
+  // With a single display macOS reports "Main" instead of the UUID.
+  if uuid == "Main" {
+    uuid = CFUUIDCreateString(nil, CGDisplayCreateUUIDFromDisplayID(CGMainDisplayID()).takeRetainedValue())! as String
+  }
+  let current = (entry["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int ?? 0
+  var desktops: [[String: Any]] = []
+  for space in entry["Spaces"] as? [[String: Any]] ?? [] {
+    guard (space["type"] as? Int) == 0, let id = space["ManagedSpaceID"] as? Int else { continue }
+    spaceOwner[id] = (uuid, desktops.count)
+    desktops.append(["spaceId": id, "windows": [[String: Any]]()])
+  }
+  let info = screens[uuid]
+  var display: [String: Any] = [
+    "uuid": uuid, "name": info?.name ?? uuid, "builtIn": info?.builtIn ?? false,
+    "currentSpaceId": current, "desktops": desktops,
+  ]
+  if let f = info?.frame {
+    display["frame"] = [
+      "x": Int(f.origin.x), "y": Int(f.origin.y), "width": Int(f.width), "height": Int(f.height),
+    ]
+  }
+  displays.append(display)
+}
+
+struct Found {
+  let id: Int
+  let bundle: String
+  let name: String
+  let title: String
+  let rect: CGRect
+}
+
+// Every window on each Desktop, grouped by space id.
+var bySpace: [Int: [Found]] = [:]
+let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+for window in windows {
+  guard (window[kCGWindowLayer as String] as? Int) == 0,
+    let id = window[kCGWindowNumber as String] as? Int,
+    let pid = window[kCGWindowOwnerPID as String] as? Int32,
+    let app = NSRunningApplication(processIdentifier: pid),
+    app.activationPolicy == .regular,
+    let bundle = app.bundleIdentifier
+  else { continue }
+  // Real windows only: skip small helper windows and fully transparent ones.
+  let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+  let rect = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
+  if rect.width < 120 || rect.height < 80 { continue }
+  if (window[kCGWindowAlpha as String] as? Double ?? 1) == 0 { continue }
+  let found = Found(
+    id: id, bundle: bundle, name: app.localizedName ?? bundle,
+    title: window[kCGWindowName as String] as? String ?? "", rect: rect)
+  for space in CGSCopySpacesForWindows(cid, 7, [id] as CFArray) as? [Int] ?? [] where spaceOwner[space] != nil {
+    bySpace[space, default: []].append(found)
+  }
+}
+
+// Browsers keep popups (address-bar suggestions, side panels) as separate windows that sit almost entirely
+// inside one of their real windows. A window with 80% or more of its area inside a larger window of the same app
+// on the same Desktop is one of those.
+func isPopup(_ w: Found, among list: [Found]) -> Bool {
+  let area = w.rect.width * w.rect.height
+  return list.contains { other in
+    guard other.id != w.id, other.bundle == w.bundle,
+      other.rect.width * other.rect.height > area
+    else { return false }
+    let overlap = other.rect.intersection(w.rect)
+    return !overlap.isNull && overlap.width * overlap.height >= 0.8 * area
+  }
+}
+
+for (space, list) in bySpace {
+  guard let owner = spaceOwner[space],
+    let d = displays.firstIndex(where: { ($0["uuid"] as? String) == owner.display })
+  else { continue }
+  var desktops = displays[d]["desktops"] as! [[String: Any]]
+  desktops[owner.index]["windows"] = list.filter { !isPopup($0, among: list) }.map {
+    ["id": $0.id, "app": $0.bundle, "appName": $0.name, "title": $0.title] as [String: Any]
+  }
+  displays[d]["desktops"] = desktops
+}
+
+let data = try! JSONSerialization.data(withJSONObject: ["displays": displays], options: [.sortedKeys])
+FileHandle.standardOutput.write(data)

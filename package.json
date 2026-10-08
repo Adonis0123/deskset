@@ -1,0 +1,45 @@
+{
+  "name": "deskset",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rebuild your macOS desk: how many Desktops each Display has and which apps open on which Desktop.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "deskset": "dist/src/cli/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "native",
+    "dist",
+    "hammerspoon",
+    "skills"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/cli/main.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "node --test --test-concurrency=4 \"src/**/*.test.ts\"",
+    "leak-check": "sh scripts/leak-check.sh",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm leak-check"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "os": [
+    "darwin"
+  ],
+  "packageManager": "pnpm@10.15.0",
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/node": "^22.18.0",
+    "typescript": "^7.0.2"
+  }
+}

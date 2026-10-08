@@ -1,0 +1,162 @@
+// The one service layer the CLI and the Panel share. Tests pass fakes through RuntimeDeps.
+import { type ApplyTimings, apply, realClock } from './core/apply.ts'
+import { AT_LOGIN_TIMINGS, type AtLoginTimings, waitForReady } from './core/at-login.ts'
+import { type DoctorReport, runDoctor } from './core/doctor.ts'
+import { execCommand } from './core/exec.ts'
+import { type LayoutRead, readLayout, requireLayout, writeLayout } from './core/layout.ts'
+import { type Env, type Paths, resolvePaths } from './core/paths.ts'
+import { plan } from './core/plan.ts'
+import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './core/settings.ts'
+import { diff, snapshot } from './core/snapshot.ts'
+import type {
+  ApplyResult,
+  Clock,
+  CommandRunner,
+  DeskDriver,
+  HammerspoonProbe,
+  InstallProbe,
+  InstallResult,
+  Layout,
+  Plan,
+} from './core/types.ts'
+import * as macos from './macos/index.ts'
+
+export interface RuntimeDeps {
+  env?: Env
+  driver?: DeskDriver
+  hammerspoon?: HammerspoonProbe
+  install?: InstallProbe
+  /** Runs `defaults` and `killall`. */
+  run?: CommandRunner
+  clock?: Clock
+  timings?: Partial<ApplyTimings>
+  atLogin?: AtLoginTimings
+  /** PNG icon of an installed app by bundle id, for the Panel. */
+  icons?: (bundleId: string) => Promise<Uint8Array | undefined>
+}
+
+export interface StatusResult {
+  layoutPath: string
+  plan: Plan
+}
+
+export interface ApplyRun {
+  layoutPath: string
+  result: ApplyResult
+  /** `--at-login` only: Layout Displays that had not appeared when Apply started. */
+  missingDisplays?: string[]
+}
+
+export interface SnapshotPlan {
+  path: string
+  /** What was on disk before. */
+  previous: LayoutRead['status']
+  layout: Layout
+  /** Empty when the file already matches. */
+  changes: string[]
+  /** True when writing replaces an existing file and so waits for `--yes`. */
+  needsConfirm: boolean
+}
+
+export interface Runtime {
+  paths: Paths
+  env: Env
+  driver: DeskDriver
+  hammerspoon: HammerspoonProbe
+  readLayout(): Promise<LayoutRead>
+  status(): Promise<StatusResult>
+  apply(opts?: { atLogin?: boolean }): Promise<ApplyRun>
+  planSnapshot(): Promise<SnapshotPlan>
+  writeSnapshot(p: SnapshotPlan): Promise<void>
+  doctor(): Promise<DoctorReport>
+  /** Turns off the Mission Control settings Doctor marked fixable (by Finding id) and restarts the Dock once. */
+  fixSettings(findingIds: readonly string[]): Promise<void>
+  install(opts: { yes: boolean }): Promise<InstallResult>
+  uninstall(): Promise<InstallResult>
+  /** PNG icon of an installed app, or undefined when there is none. */
+  appIcon(bundleId: string): Promise<Uint8Array | undefined>
+}
+
+export function createRuntime(deps: RuntimeDeps = {}): Runtime {
+  const env = deps.env ?? process.env
+  const paths = resolvePaths(env)
+  const driver = deps.driver ?? macos.createDriver(env)
+  const hammerspoon = deps.hammerspoon ?? macos.createHammerspoonProbe(env)
+  const installProbe = deps.install ?? macos.createInstallProbe(env)
+  const run = deps.run ?? execCommand
+  const clock = deps.clock ?? realClock
+  const icons = deps.icons ?? macos.createIconSource(env)
+  const load = () => readLayout(paths.layoutFile)
+
+  return {
+    paths,
+    env,
+    driver,
+    hammerspoon,
+    readLayout: load,
+
+    async status() {
+      const layout = requireLayout(await load())
+      return { layoutPath: paths.layoutFile, plan: plan(layout, await driver.readState()) }
+    },
+
+    async apply(opts = {}) {
+      const layout = requireLayout(await load())
+      let missingDisplays: string[] | undefined
+      if (opts.atLogin)
+        ({ missingDisplays } = await waitForReady(
+          layout,
+          hammerspoon,
+          () => driver.readState(),
+          clock,
+          deps.atLogin ?? AT_LOGIN_TIMINGS,
+        ))
+      const result = await apply(layout, driver, {
+        clock,
+        ...(deps.timings ? { timings: deps.timings } : {}),
+      })
+      return { layoutPath: paths.layoutFile, result, ...(missingDisplays ? { missingDisplays } : {}) }
+    },
+
+    async planSnapshot() {
+      const before = await load()
+      const ignore = before.status === 'ok' ? before.layout.ignore : []
+      const layout = snapshot(await driver.readState(), ignore)
+      const changes =
+        before.status === 'ok'
+          ? diff(before.layout, layout)
+          : before.status === 'invalid'
+            ? [
+                `replace the invalid file (${before.errors.length} problem${before.errors.length === 1 ? '' : 's'})`,
+              ]
+            : []
+      return {
+        path: paths.layoutFile,
+        previous: before.status,
+        layout,
+        changes,
+        needsConfirm: before.status !== 'missing' && changes.length > 0,
+      }
+    },
+
+    writeSnapshot: (p) => writeLayout(p.path, p.layout),
+
+    doctor: async () =>
+      runDoctor({
+        layout: await load(),
+        hammerspoon,
+        install: installProbe,
+        readState: () => driver.readState(),
+        dockSetting: (setting) => readDockSetting(run, setting),
+      }),
+
+    fixSettings: (findingIds) =>
+      disableDockSettings(
+        run,
+        DOCK_SETTINGS.filter((s) => findingIds.includes(`settings.${s.id}`)),
+      ),
+    install: ({ yes }) => macos.install({ yes, env }),
+    uninstall: () => macos.uninstall({ env }),
+    appIcon: icons,
+  }
+}
