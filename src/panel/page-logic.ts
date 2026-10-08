@@ -320,3 +320,16 @@ export function autoRefresh(s: {
   if (s.appliedAt !== null && s.now - s.appliedAt >= s.keepAppliedMs) return 'refresh-clear'
   return 'refresh'
 }
+
+/**
+ * True when the server renders another page build than the one on screen, so the page should reload itself; never
+ * while an action runs or a dialog is open, so nothing the viewer is doing is lost.
+ */
+export function shouldReload(s: {
+  pageBuild: string
+  serverBuild?: string
+  busy: unknown
+  dialogOpen: boolean
+}): boolean {
+  return Boolean(s.pageBuild && s.serverBuild && s.serverBuild !== s.pageBuild && !s.busy && !s.dialogOpen)
+}

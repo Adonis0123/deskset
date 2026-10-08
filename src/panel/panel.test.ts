@@ -176,6 +176,24 @@ async function panel(d: Desk, extra: Partial<PanelHandlerOptions> = {}) {
   return { ...s, good, state }
 }
 
+describe('panel build', () => {
+  it('reports the same build in the page and in /api/state, so an unchanged page never reloads itself', async () => {
+    await withDesk(async (d) => {
+      const { server, port, state } = await panel(d)
+      try {
+        const html = await (await fetch(`http://127.0.0.1:${port}/`)).text()
+        const boot = JSON.parse(
+          /<script type="application\/json" id="deskset-boot">(.*?)<\/script>/.exec(html)![1]!,
+        )
+        assert.match(boot.build, /^[\w-]{12}$/)
+        assert.equal((await state()).build, boot.build)
+      } finally {
+        server.close()
+      }
+    })
+  })
+})
+
 describe('panel app icons', () => {
   it('serves an installed app icon with an ETag (304 when unchanged), 404 for an unknown app, 400 for a bad id', async () => {
     await withDesk(async (d) => {

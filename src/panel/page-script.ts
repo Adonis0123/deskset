@@ -12,6 +12,7 @@ import {
   mainView,
   placementDetail,
   placementName,
+  shouldReload,
   snapshotMode,
   sortFindings,
   statusChip,
@@ -31,6 +32,7 @@ export const LOGIC_FUNCTIONS = [
   mainView,
   placementDetail,
   placementName,
+  shouldReload,
   snapshotMode,
   sortFindings,
   statusChip,
@@ -681,6 +683,12 @@ const MAIN = String.raw`
     // keyboard focus and open tooltips.
     const sig = state ? JSON.stringify(Object.assign({}, state, { generatedAt: '' })) : ''
     const same = Boolean(opts.quiet && state && sig === S.sig && !(opts.clearApplied && S.applied))
+    // The server has newer deskset code than this page (a Portal swapped it in): load the new page.
+    if (state && shouldReload({ pageBuild: BOOT.build, serverBuild: state.build, busy: S.busy, dialogOpen: Boolean(dlg.kind) })) {
+      S.loading = false
+      location.reload()
+      return
+    }
     if (state) {
       S.state = state
       S.sig = sig

@@ -15,7 +15,7 @@ import { DOCK_SETTINGS, fixCommand } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
-import { renderPage } from './page.ts'
+import { pageBuild, renderPage } from './page.ts'
 import { type PanelTheme, resolveTheme } from './theme.ts'
 
 export const MAX_BODY_BYTES = 64 * 1024
@@ -70,6 +70,8 @@ export interface PanelState {
   schemaVersion: 1
   app: 'deskset'
   version: string
+  /** The page build this server renders; a page served with another reloads itself. */
+  build: string
   readOnly: boolean
   generatedAt: string
   /** The layout file, with HOME shown as `~`. */
@@ -226,6 +228,7 @@ async function buildState(rt: Runtime, opts: { version: string; readOnly: boolea
     schemaVersion: 1 as const,
     app: 'deskset' as const,
     version: opts.version,
+    build: pageBuild(),
     readOnly: opts.readOnly,
     generatedAt: new Date().toISOString(),
     layoutPath: tildify(rt.paths.layoutFile, rt.paths.home),

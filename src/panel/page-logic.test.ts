@@ -12,6 +12,7 @@ import {
   mainView,
   placementDetail,
   placementName,
+  shouldReload,
   snapshotMode,
   sortFindings,
   statusChip,
@@ -252,5 +253,19 @@ describe('autoRefresh', () => {
   it('keeps a fresh Apply result and returns to the live view after it was shown long enough', () => {
     assert.equal(autoRefresh({ ...base, appliedAt: 90_000 }), 'refresh')
     assert.equal(autoRefresh({ ...base, appliedAt: 85_000 }), 'refresh-clear')
+  })
+})
+
+describe('shouldReload', () => {
+  const base = { pageBuild: 'a', serverBuild: 'b', busy: null, dialogOpen: false }
+  it('reloads when the server renders another build', () => {
+    assert.equal(shouldReload(base), true)
+    assert.equal(shouldReload({ ...base, serverBuild: 'a' }), false)
+  })
+  it('waits while an action runs or a dialog is open, and ignores servers that send no build', () => {
+    assert.equal(shouldReload({ ...base, busy: 'apply' }), false)
+    assert.equal(shouldReload({ ...base, dialogOpen: true }), false)
+    assert.equal(shouldReload({ ...base, serverBuild: undefined }), false)
+    assert.equal(shouldReload({ ...base, pageBuild: '' }), false)
   })
 })

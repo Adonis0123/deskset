@@ -1,6 +1,7 @@
 // The Panel page: one self-contained HTML document with inline CSS and JS, no external resources. Assembled the way
 // sideby src/panel/page.ts does it (sideby ADR-0006: the Kit starts as a copy): page-styles.ts (tokens and CSS),
 // page-script.ts (behaviour, with page-logic.ts helpers) and i18n.ts (English and Chinese text), under the CSP nonce.
+import { createHash } from 'node:crypto'
 import { MESSAGES } from './i18n.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
@@ -35,7 +36,22 @@ function attr(value: string): string {
 
 const SKELETON_CARD = '<span class="sk sk-card"></span>'
 
-export function renderPage(opts: PageOptions): string {
+let build: string | undefined
+
+/**
+ * The page's build id: a hash of the page this code renders (markup, styles, script and text). The page keeps the
+ * id it was served with and reloads itself once /api/state reports another, which happens when a Portal swapped in
+ * changed deskset code.
+ */
+export function pageBuild(): string {
+  build ??= createHash('sha256')
+    .update(renderPage({ basePath: '', token: '' }, ''))
+    .digest('base64url')
+    .slice(0, 12)
+  return build
+}
+
+export function renderPage(opts: PageOptions, buildId?: string): string {
   const nonce = opts.nonce ? ` nonce="${attr(opts.nonce)}"` : ''
   const theme = opts.theme ?? resolveTheme(undefined)
   const scheme = theme.colorScheme === 'auto' ? 'light dark' : theme.colorScheme
@@ -43,6 +59,7 @@ export function renderPage(opts: PageOptions): string {
     basePath: opts.basePath,
     token: opts.token,
     version: opts.version ?? '',
+    build: buildId ?? pageBuild(),
     readOnly: Boolean(opts.readOnly),
     colorScheme: theme.colorScheme,
   })
