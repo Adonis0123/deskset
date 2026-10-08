@@ -62,15 +62,15 @@ describe('apply', () => {
   })
 
   it('does not switch Desktops when the Display is already on the target', async () => {
-    const { desk, statuses } = await run(layout({ A: [[{ app: SLACK }]] }), [disp('A', 2, 0)])
+    const { desk, statuses } = await run(layout({ A: [[{ app: SLACK }], []] }), [disp('A', 2, 0)])
     assert.deepEqual(statuses, ['opened'])
     assert.deepEqual(desk.calls, ['focus A', `open ${SLACK}`, 'maximize 9000', 'focus A'])
   })
 
-  it('leaves the desk alone when everything is in place or misplaced, and still notifies', async () => {
+  it('leaves the desk alone when everything is in place or misplaced with other windows, and still notifies', async () => {
     const a = disp('A', 2, 1)
     a.desktops[0]!.windows.push(win(1, SLACK))
-    a.desktops[1]!.windows.push(win(2, NOTION))
+    a.desktops[1]!.windows.push(win(2, NOTION), win(3, NOTION))
     const { desk, statuses, result } = await run(layout({ A: [[{ app: SLACK }, { app: NOTION }], []] }), [a])
     assert.deepEqual(statuses, ['ok', 'misplaced'])
     assert.deepEqual(desk.calls, [])
@@ -79,6 +79,120 @@ describe('apply', () => {
       { title: 'deskset: desk mostly ready', body: '1 already in place, 1 on another Desktop.' },
     ])
     assert.equal(result.summary, '1 already in place, 1 on another Desktop.')
+  })
+
+  it('moves a Misplaced Window whose app has one window to its Desktop, without filling the screen', async () => {
+    const a = disp('A', 3, 2)
+    a.desktops[0]!.windows.push(win(2, NOTION))
+    const { desk, result, statuses } = await run(layout({ A: [[], [{ app: NOTION }], []] }), [a])
+    assert.deepEqual(statuses, ['moved'])
+    assert.equal(placementsOf(result.displays)[0]!.windowId, 2)
+    assert.deepEqual(desk.calls, [
+      'focus A',
+      'step A left',
+      'step A left',
+      'step A right',
+      'move 2 A',
+      'focus A',
+      'step A left',
+      'step A right',
+      'step A right',
+    ])
+    assert.deepEqual(
+      desk.displays[0]!.desktops[1]!.windows.map((w) => w.id),
+      [2],
+    )
+    assert.equal(desk.currentDesktop('A'), 3, 'returned to the start')
+    assert.deepEqual(desk.notifications, [{ title: 'deskset: desk ready', body: '1 moved here.' }])
+  })
+
+  it('moves a window from another Display onto the target Display', async () => {
+    const a = disp('A', 1, 0)
+    const b = disp('B', 2, 0, 20)
+    a.desktops[0]!.windows.push(win(2, NOTION))
+    const { desk, statuses } = await run(layout({ A: [[]], B: [[], [{ app: NOTION }]] }), [a, b])
+    assert.deepEqual(statuses, ['moved'])
+    assert.deepEqual(
+      desk.displays[1]!.desktops[1]!.windows.map((w) => w.id),
+      [2],
+    )
+    assert.equal(desk.displays[0]!.desktops[0]!.windows.length, 0)
+  })
+
+  it('keeps a window the Dock would not move misplaced, with the reason, and does not count it as a failure', async () => {
+    const a = disp('A', 2, 0)
+    a.desktops[0]!.windows.push(win(2, NOTION))
+    const { result, statuses } = await run(layout({ A: [[], [{ app: NOTION }]] }), [a], {
+      moveFails: [NOTION],
+    })
+    assert.deepEqual(statuses, ['misplaced'])
+    const p = placementsOf(result.displays)[0]!
+    assert.match(p.error!, /could not move notion\.id here: the app has a Dock assignment of its own/)
+    assert.deepEqual(p.foundOn, { display: 'A', displayName: 'A', desktop: 1 })
+    assert.equal(result.returnedToStart, true)
+  })
+
+  it('adds the Desktops the Display lacks, then opens the Placements on them', async () => {
+    const { desk, result, statuses } = await run(layout({ A: [[], [], [{ app: SLACK }]] }), [disp('A', 1, 0)])
+    assert.deepEqual(statuses, ['opened'])
+    assert.deepEqual(desk.calls.slice(0, 2), ['add desktop A', 'add desktop A'])
+    assert.equal(desk.displays[0]!.desktops.length, 3)
+    assert.equal(desk.displays[0]!.desktops[2]!.windows[0]!.app, SLACK)
+    assert.equal(result.displays[0]!.desktopsAdded, 2)
+    assert.equal(desk.currentDesktop('A'), 1, 'returned to the start')
+    assert.deepEqual(desk.notifications, [
+      { title: 'deskset: desk ready', body: '2 Desktops added, 1 opened.' },
+    ])
+  })
+
+  it('removes empty Desktops past the layout from the end, and keeps one that has windows', async () => {
+    const a = disp('A', 5, 0)
+    a.desktops[2]!.windows.push(win(1, NOTION))
+    const { desk, result } = await run(layout({ A: [[], []] }), [a])
+    assert.deepEqual(desk.calls, ['remove desktop A 15', 'remove desktop A 14'])
+    assert.deepEqual(
+      desk.displays[0]!.desktops.map((d) => d.spaceId),
+      [11, 12, 13],
+    )
+    const d = result.displays[0]!
+    assert.deepEqual([d.desktopsRemoved, d.desktopsKept, d.desktopsError], [2, 1, undefined])
+    assert.equal(
+      result.summary,
+      '2 empty Desktops removed, 1 extra Desktop kept (they have windows or are shown now).',
+    )
+    assert.equal(desk.notifications[0]!.title, 'deskset: desk mostly ready')
+  })
+
+  it('never removes the Desktop the Display shows now', async () => {
+    const { desk, result } = await run(layout({ A: [[]] }), [disp('A', 2, 1)])
+    assert.deepEqual(desk.calls, [])
+    assert.equal(result.displays[0]!.desktopsKept, 1)
+  })
+
+  it('reports a Desktop change that failed and leaves its Placements desktop-missing', async () => {
+    const { result, statuses } = await run(layout({ A: [[], [{ app: SLACK }]] }), [disp('A', 1, 0)], {
+      desktopsFail: ['A'],
+    })
+    assert.deepEqual(statuses, ['desktop-missing'])
+    assert.match(
+      result.displays[0]!.desktopsError!,
+      /could not add or remove a Desktop on A \(Mission Control did not answer\)/,
+    )
+    assert.match(result.summary, /Desktops could not be changed on 1 Display/)
+  })
+
+  it("brings a new window that opened on another Display's current Desktop over to the target", async () => {
+    const { desk, statuses } = await run(
+      layout({ A: [[{ app: SLACK }]], B: [[], [{ app: CHROME }]] }),
+      [disp('A', 1, 0), disp('B', 2, 0, 20)],
+      { openOn: 'A' },
+    )
+    assert.deepEqual(statuses, ['opened', 'opened'])
+    assert.ok(desk.calls.includes('bring 9001 B'))
+    assert.deepEqual(
+      desk.displays[1]!.desktops[1]!.windows.map((w) => w.app),
+      [CHROME],
+    )
   })
 
   it('does not fill the screen on a Desktop with more than one Placement', async () => {

@@ -313,7 +313,7 @@ const MAIN = String.raw`
     const displays = shownDisplays()
     const parts = displays ? summaryParts(tally(displays)) : []
     const bad = parts.some((p) => p.key === 'sum.failed' || p.key === 'sum.timeout')
-    const warn = parts.some((p) => p.key !== 'sum.ok' && p.key !== 'sum.opened' && p.key !== 'sum.allOk')
+    const warn = parts.some((p) => p.key !== 'sum.ok' && p.key !== 'sum.opened' && p.key !== 'sum.moved' && p.key !== 'sum.allOk')
     setKids($('meta'), dots([
       h('span', null, t('act.layout') + ' ', h('code', null, S.state.layoutPath)),
       parts.length ? h('span', { class: 'summary-line ' + (bad ? 'lvl-fail' : warn ? 'lvl-warn' : 'lvl-ok') }, parts.map(tm).join(', ')) : null,

@@ -1,4 +1,5 @@
-// Apply orchestration (spec §4, ADR-0001): open what is missing on its target Desktop, never move or close.
+// Apply orchestration (spec §4, ADR-0001, ADR-0002): open what is missing on its target Desktop and move
+// single-window Misplaced Windows there; never close.
 // Depends only on the DeskDriver interface so it can be tested with a fake desk.
 import { countStatuses, placementLabel, plan } from './plan.ts'
 import type {
@@ -9,6 +10,7 @@ import type {
   DeskDriver,
   DeskState,
   DesktopResult,
+  DeskWindow,
   DisplayResult,
   Layout,
   Placement,
@@ -42,24 +44,25 @@ export async function apply(
   const clock = opts.clock ?? realClock
   const timings = { ...DEFAULT_TIMINGS, ...opts.timings }
   let state = await driver.readState()
-  const planned = plan(layout, state)
   const start = new Map(state.displays.map((d) => [d.uuid, d.currentSpaceId]))
-  const touched: string[] = []
-  // `open` Placements stay `open` here until they are opened or failed; `settle` makes sure none is left.
-  const displays: DisplayResult<ApplyStatus | 'open'>[] = planned.displays.map((d) => ({
-    ...d,
-    desktops: d.desktops.map((desk) => ({ ...desk, placements: [...desk.placements] })),
-  }))
-
   const read = async (): Promise<DeskState> => {
     state = await driver.readState()
     return state
   }
+  const fits = await fitDesktops(layout, driver, state, read)
+  const planned = plan(layout, state)
+  const touched: string[] = []
+  // `open` Placements stay `open` here until they are opened or failed; `settle` makes sure none is left.
+  const displays: DisplayResult<ApplyStatus | 'open'>[] = planned.displays.map((d) => ({
+    ...d,
+    ...fits.get(d.uuid),
+    desktops: d.desktops.map((desk) => ({ ...desk, placements: [...desk.placements] })),
+  }))
 
   let returned = true
   try {
     for (const [di, display] of displays.entries()) {
-      const work = display.desktops.filter((desk) => desk.placements.some((p) => p.status === 'open'))
+      const work = display.desktops.filter((desk) => desk.placements.some(isWork))
       if (work.length === 0) continue
       try {
         await driver.focusDisplay(display.uuid)
@@ -72,16 +75,21 @@ export async function apply(
         const target = desk.spaceId!
         const single = layout.displays[di]!.desktops[desk.index - 1]!.placements.length === 1
         for (const [pi, p] of desk.placements.entries()) {
-          if (p.status !== 'open') continue
-          // Checked before every open: activating an app can take the Display to another Desktop.
+          if (!isWork(p)) continue
+          // Checked before every open or move: activating an app can take the Display to another Desktop.
           const away = await switchError(driver, display.uuid, desk.index, target, read)
           if (away) {
             failOpen(desk, away)
             break
           }
+          if (p.status === 'misplaced') {
+            desk.placements[pi] = await moveOne(driver, p, display.uuid, target, read)
+            continue
+          }
           try {
             desk.placements[pi] = await openOne(
               driver,
+              display.uuid,
               p.placement,
               target,
               single,
@@ -110,6 +118,84 @@ export async function apply(
   return { displays: result, returnedToStart: returned, summary: summary.body }
 }
 
+type DesktopFit = Pick<DisplayResult, 'desktopsAdded' | 'desktopsRemoved' | 'desktopsKept' | 'desktopsError'>
+
+/**
+ * Gives each connected Display of the Layout as many Desktops as the Layout has (ADR-0003): adds the missing ones,
+ * and removes Desktops past the Layout's from the last one back while they are empty and not shown now. The first
+ * one that has windows stops the removal; it and the ones before it are kept and reported. Runs before Plan, so
+ * Placements on added Desktops are opened in the same Apply. A failure stops that Display's changes only.
+ */
+async function fitDesktops(
+  layout: Layout,
+  driver: DeskDriver,
+  first: DeskState,
+  read: () => Promise<DeskState>,
+): Promise<Map<string, DesktopFit>> {
+  const fits = new Map<string, DesktopFit>()
+  let state = first
+  for (const spec of layout.displays) {
+    if (!state.displays.some((d) => d.uuid === spec.uuid)) continue
+    const need = spec.desktops.length
+    const fit: DesktopFit = {}
+    try {
+      while (displayOf(state, spec.uuid).desktops.length < need) {
+        await driver.addDesktop(spec.uuid)
+        fit.desktopsAdded = (fit.desktopsAdded ?? 0) + 1
+        state = await read()
+      }
+      for (;;) {
+        const live = displayOf(state, spec.uuid)
+        const last = live.desktops.at(-1)
+        if (live.desktops.length <= need || !last) break
+        if (last.windows.length > 0 || last.spaceId === live.currentSpaceId) break
+        await driver.removeDesktop(spec.uuid, last.spaceId)
+        fit.desktopsRemoved = (fit.desktopsRemoved ?? 0) + 1
+        state = await read()
+      }
+    } catch (err) {
+      fit.desktopsError = `could not add or remove a Desktop on ${spec.name} (${message(err)}); do it in Mission Control (Ctrl+↑) and run \`deskset apply\` again`
+    }
+    const extra = (state.displays.find((d) => d.uuid === spec.uuid)?.desktops.length ?? need) - need
+    if (extra > 0) fit.desktopsKept = extra
+    if (Object.keys(fit).length) fits.set(spec.uuid, fit)
+  }
+  return fits
+}
+
+/** A Placement Apply acts on: one to open, or a Misplaced Window it can move (ADR-0002). */
+const isWork = (p: PlacementResult<ApplyStatus | 'open'>) =>
+  p.status === 'open' || (p.status === 'misplaced' && p.movable === true)
+
+/**
+ * Moves a `movable` Misplaced Window to the Desktop `spaceId` the Display shows now. It becomes `moved` once a read
+ * finds it there; otherwise it stays `misplaced` with the reason, which is reported but is not a failure.
+ */
+async function moveOne(
+  driver: DeskDriver,
+  p: PlacementResult<ApplyStatus | 'open'>,
+  uuid: string,
+  spaceId: number,
+  read: () => Promise<DeskState>,
+): Promise<PlacementResult<ApplyStatus>> {
+  const stay = (why: string): PlacementResult<ApplyStatus> => ({
+    ...p,
+    status: 'misplaced',
+    error: `could not move ${placementLabel(p.placement)} here: ${why}; drag it here in Mission Control`,
+  })
+  try {
+    await driver.moveWindow(p.windowId!, p.placement.app, uuid)
+  } catch (err) {
+    return stay(message(err))
+  }
+  const there = (await read()).displays
+    .flatMap((d) => d.desktops)
+    .find((desk) => desk.spaceId === spaceId)
+    ?.windows.some((w) => w.id === p.windowId)
+  if (!there) return stay('the window did not arrive')
+  return { placement: p.placement, status: 'moved', windowId: p.windowId! }
+}
+
 /** Takes the Display to Desktop `index` (space id `target`); the error to report when it cannot. */
 async function switchError(
   driver: DeskDriver,
@@ -128,6 +214,7 @@ async function switchError(
 
 async function openOne(
   driver: DeskDriver,
+  uuid: string,
   placement: Placement,
   spaceId: number,
   maximize: boolean,
@@ -149,13 +236,30 @@ async function openOne(
     }
   }
   const deadline = clock.now() + timings.openTimeoutMs
+  let brought = false
   for (;;) {
     await clock.sleep(timings.pollMs)
     const st = await read()
+    const isNew = (w: DeskWindow) => w.app === placement.app && !known.has(w.id)
     const fresh = st.displays
       .flatMap((d) => d.desktops)
       .find((desk) => desk.spaceId === spaceId)
-      ?.windows.find((w) => w.app === placement.app && !known.has(w.id))
+      ?.windows.find(isNew)
+    // A browser opens its new window on the Display of its last active window: bring it over, once.
+    const astray = st.displays
+      .filter((d) => d.uuid !== uuid)
+      .flatMap((d) => d.desktops.filter((desk) => desk.spaceId === d.currentSpaceId))
+      .flatMap((desk) => desk.windows)
+      .find(isNew)
+    if (!fresh && astray && !brought) {
+      brought = true
+      try {
+        await driver.bringToDisplay(astray.id, uuid)
+      } catch {
+        // Reported as a timeout below if it never arrives.
+      }
+      continue
+    }
     if (fresh) {
       const result: PlacementResult<ApplyStatus> = { placement, status: 'opened', windowId: fresh.id }
       if (maximize)
@@ -262,8 +366,20 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 export function summarize(displays: readonly DisplayResult<ApplyStatus>[]): { title: string; body: string } {
   const n = countStatuses(displays)
+  const sum = (k: 'desktopsAdded' | 'desktopsRemoved' | 'desktopsKept') =>
+    displays.reduce((t, d) => t + (d[k] ?? 0), 0)
+  const plural = (k: number, one: string) => `${k} ${one}${k === 1 ? '' : 's'}`
+  const added = sum('desktopsAdded')
+  const removed = sum('desktopsRemoved')
+  const kept = sum('desktopsKept')
+  const desktopErrors = displays.filter((d) => d.desktopsError).length
   const parts = [
+    added && `${plural(added, 'Desktop')} added`,
+    removed && `${plural(removed, 'empty Desktop')} removed`,
+    kept && `${plural(kept, 'extra Desktop')} kept (they have windows or are shown now)`,
+    desktopErrors && `Desktops could not be changed on ${plural(desktopErrors, 'Display')}`,
     n.opened && `${n.opened} opened`,
+    n.moved && `${n.moved} moved here`,
     n.ok && `${n.ok} already in place`,
     n.timeout && `${n.timeout} timed out`,
     n.failed && `${n.failed} failed`,
@@ -275,6 +391,8 @@ export function summarize(displays: readonly DisplayResult<ApplyStatus>[]): { ti
   const trouble = (n.timeout ?? 0) + (n.failed ?? 0)
   const attention =
     trouble +
+    kept +
+    desktopErrors +
     (n.misplaced ?? 0) +
     (n['needs-new-window'] ?? 0) +
     (n['display-missing'] ?? 0) +

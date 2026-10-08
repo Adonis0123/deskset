@@ -1,6 +1,6 @@
 # ADR 0001: Open apps on their target Desktop instead of moving windows
 
-Date: 2026-10-08 · Status: accepted
+Date: 2026-10-08 · Status: accepted; amended by ADR-0002 (moving single-window apps) and ADR-0003 (adding and removing Desktops)
 
 ## Context
 

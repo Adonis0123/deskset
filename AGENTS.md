@@ -33,7 +33,8 @@ src/
 ├── cli/          argument parsing and output only; main.ts takes `{ io, deps }` so tests inject fakes
 ├── testing/      fake desk, clock, probes and `defaults` runner for tests (not built)
 └── runtime.ts    createRuntime(deps): the service layer the CLI and the Panel share
-hammerspoon/      deskset.lua: atomic operations only (one Ctrl+fn+←/→, point at a Display, fill screen, notify, hotkey)
+hammerspoon/      deskset.lua: atomic operations only (one Ctrl+fn+←/→, point at a Display, fill screen, Dock Assign To,
+                  Mission Control add/remove Desktop, notify, hotkey)
 native/           desk-read.swift: prints every Display, Desktop and window as JSON; app-icon.swift: an app's icon as
                   PNG; each compiled on first use
 skills/deskset/   Agent Skill shipped in the package
@@ -45,8 +46,8 @@ Breaking any of these is a bug, even if tests pass.
 
 **Apply** (ADR-0001)
 
-- Apply only adds what is missing. It never closes an app, never moves or resizes an existing window, never removes or creates a Desktop. Only a window Apply itself just opened may be filled to the screen, and only on a Desktop with exactly one Placement.
-- A Misplaced Window is reported and left where it is.
+- Apply only adds what is missing. It never closes an app and never resizes an existing window. It adds missing Desktops and removes only empty Desktops past the Layout's, never the one shown now, and none when Mission Control lists another number of Spaces (ADR-0003). It moves an existing window only as ADR-0002 allows: a Misplaced Window whose app has exactly one window on the desk and no Dock assignment of its own, through the Dock's Assign To menu, clearing the assignment again in every case. Only a window Apply itself just opened may be filled to the screen, and only on a Desktop with exactly one Placement.
+- Any other Misplaced Window is reported and left where it is; a move that does not land stays `misplaced` with an `error` and is not a failure.
 - A Placement whose app has windows that all serve other Placements is `needs-new-window`: reported, never opened (`open` would only bring the app forward), not a failure.
 - One Apply at a time across processes (lock file in the cache directory; `apply-running`).
 - Desktops are switched only with Ctrl+←/→ (`DeskDriver.step`): left to Desktop 1, then right, checked by `currentSpaceId`, capped at desktops+1 steps per direction (2×(desktops+1) when a full-screen Space is involved). Before each Placement Apply checks the Display is still on the target Desktop. At the end every Display Apply touched goes back to the Desktop it started on, also after errors.

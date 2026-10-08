@@ -44,6 +44,7 @@ describe('page logic', () => {
         'desktop-missing',
         'needs-new-window',
         'opened',
+        'moved',
         'timeout',
         'failed',
       ].map((s) => [chip(s).key, chip(s).level]),
@@ -54,6 +55,7 @@ describe('page logic', () => {
         ['st.desktopMissing', 'warn'],
         ['st.needsNewWindow', 'warn'],
         ['st.opened', 'ok'],
+        ['st.moved', 'ok'],
         ['st.timeout', 'fail'],
         ['st.failed', 'fail'],
       ],
@@ -73,6 +75,8 @@ describe('page logic', () => {
     assert.deepEqual(statusChip(here, 'B').vars, { desktop: 3 })
     assert.equal(statusChip(here, 'A').key, 'st.misplaced', 'another Display still names it')
     assert.equal(chip('needs-new-window').tip, 'stTip.needsNewWindow')
+    assert.equal(chip('misplaced').tip, 'stTip.misplaced')
+    assert.equal(chip('misplaced', { movable: true }).tip, 'stTip.misplacedMovable')
     assert.deepEqual(chip('weird').vars, { status: 'weird' })
   })
 
@@ -106,6 +110,10 @@ describe('page logic', () => {
     assert.deepEqual(
       summaryParts({ ok: 1, opened: 2 }).map((p) => p.key),
       ['sum.opened', 'sum.ok'],
+    )
+    assert.deepEqual(
+      summaryParts({ ok: 1, moved: 1 }).map((p) => p.key),
+      ['sum.moved', 'sum.ok'],
     )
     assert.deepEqual(summaryParts({}), [])
     assert.deepEqual(summaryParts({ ok: 1, misplaced: 1, 'needs-new-window': 2, 'desktop-missing': 1 }), [

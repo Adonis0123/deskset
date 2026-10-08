@@ -23,7 +23,7 @@ _Avoid_: rule, binding, assignment
 ## Runs
 
 **Apply**:
-Bringing the desk in line with the Layout by adding what is missing; it never closes apps and never removes Desktops.
+Bringing the desk in line with the Layout: adding missing apps and Desktops, moving Misplaced Windows it can move, and removing empty Desktops past the Layout's; it never closes apps.
 _Avoid_: restore, sync, reset
 
 **Snapshot**:
@@ -31,5 +31,5 @@ Reading the current desk and writing it out as a Layout.
 _Avoid_: capture, export, save
 
 **Misplaced Window**:
-A window that matches a Placement but sits on another Desktop; Apply reports it and leaves it where it is.
+A window that matches a Placement but sits on another Desktop. Apply moves it when its app has only this one window (ADR-0002); otherwise it reports it and leaves it where it is.
 _Avoid_: stray window, wrong window

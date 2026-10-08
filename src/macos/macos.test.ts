@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { UserError } from '../core/errors.ts'
 import { readDesk } from './desk-read.ts'
-import { openArgs, safari } from './driver.ts'
+import { lastProfile, openArgs, safari } from './driver.ts'
 import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
 import { nativeBinary, runFile } from './native.ts'
@@ -53,6 +53,44 @@ describe('openArgs', () => {
       '/h/work/p',
     ])
     assert.deepEqual(openArgs({ app: 'com.tencent.ugit' }, '/h'), ['-b', 'com.tencent.ugit'])
+  })
+
+  it('names the profile for a Chromium browser, so the profile picker does not swallow the window', () => {
+    assert.deepEqual(openArgs({ app: 'com.google.Chrome', url: 'https://x.example/' }, '/h', 'Default'), [
+      '-n',
+      '-b',
+      'com.google.Chrome',
+      '--args',
+      '--new-window',
+      '--profile-directory=Default',
+      'https://x.example/',
+    ])
+  })
+})
+
+describe('lastProfile', () => {
+  const state = (json: string) => (file: string) => {
+    assert.equal(file, '/h/Library/Application Support/Google/Chrome/Local State')
+    return json
+  }
+  it("reads the browser's last used profile", () => {
+    assert.equal(
+      lastProfile('com.google.Chrome', '/h', state('{"profile":{"last_used":"Profile 2"}}')),
+      'Profile 2',
+    )
+  })
+  it('gives nothing for another app, a missing file or an odd name', () => {
+    assert.equal(
+      lastProfile('com.tencent.ugit', '/h', () => '{}'),
+      undefined,
+    )
+    assert.equal(
+      lastProfile('com.google.Chrome', '/h', () => {
+        throw new Error('ENOENT')
+      }),
+      undefined,
+    )
+    assert.equal(lastProfile('com.google.Chrome', '/h', state('{"profile":{"last_used":"../x"}}')), undefined)
   })
 })
 

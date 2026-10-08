@@ -8,6 +8,12 @@ export const BROWSERS: readonly string[] = ['com.google.Chrome', 'com.apple.Safa
 /** Chromium browsers accept `--new-window [url]`. */
 export const CHROMIUM: readonly string[] = ['com.google.Chrome', 'com.microsoft.edgemac']
 
+/** Each Chromium browser's data folder under `~/Library/Application Support`, where `Local State` names its profiles. */
+export const CHROMIUM_DATA: Readonly<Record<string, string>> = {
+  'com.google.Chrome': 'Google/Chrome',
+  'com.microsoft.edgemac': 'Microsoft Edge',
+}
+
 /** True when Apply opens a new window for an unmatched Placement instead of looking for one elsewhere. */
 export function opensNewWindow(p: Placement): boolean {
   return p.url !== undefined || BROWSERS.includes(p.app)

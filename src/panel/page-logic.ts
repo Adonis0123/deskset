@@ -9,6 +9,7 @@ export interface LogicPlacement {
   placement: { app: string; name?: string; url?: string; path?: string }
   status: string
   foundOn?: { display: string; displayName: string; desktop: number }
+  movable?: boolean
   error?: string
 }
 
@@ -62,22 +63,24 @@ export function statusChip(r: LogicPlacement, display?: string): Msg & { level: 
       return { key: 'st.ok', vars: {}, level: 'ok', tip: 'stTip.ok' }
     case 'open':
       return { key: 'st.open', vars: {}, level: 'accent', tip: 'stTip.open' }
-    case 'misplaced':
+    case 'misplaced': {
+      const tip = r.movable ? 'stTip.misplacedMovable' : 'stTip.misplaced'
       if (r.foundOn && display !== undefined && r.foundOn.display === display)
         return {
           key: 'st.misplacedHere',
           vars: { desktop: r.foundOn.desktop },
           level: 'warn',
-          tip: 'stTip.misplaced',
+          tip,
         }
       return r.foundOn
         ? {
             key: 'st.misplaced',
             vars: { desktop: r.foundOn.desktop, display: r.foundOn.displayName || r.foundOn.display },
             level: 'warn',
-            tip: 'stTip.misplaced',
+            tip,
           }
-        : { key: 'st.misplacedSomewhere', vars: {}, level: 'warn', tip: 'stTip.misplaced' }
+        : { key: 'st.misplacedSomewhere', vars: {}, level: 'warn', tip }
+    }
     case 'display-missing':
       return { key: 'st.displayMissing', vars: {}, level: 'muted', tip: 'stTip.displayMissing' }
     case 'desktop-missing':
@@ -86,6 +89,8 @@ export function statusChip(r: LogicPlacement, display?: string): Msg & { level: 
       return { key: 'st.needsNewWindow', vars: {}, level: 'warn', tip: 'stTip.needsNewWindow' }
     case 'opened':
       return { key: 'st.opened', vars: {}, level: 'ok', tip: 'stTip.opened' }
+    case 'moved':
+      return { key: 'st.moved', vars: {}, level: 'ok', tip: 'stTip.moved' }
     case 'timeout':
       return { key: 'st.timeout', vars: {}, level: 'fail', tip: 'stTip.timeout' }
     case 'failed':
@@ -131,6 +136,7 @@ export function summaryParts(counts: Record<string, number>): Msg[] {
     ['desktop-missing', 'sum.desktopMissing'],
     ['display-missing', 'sum.displayMissing'],
     ['opened', 'sum.opened'],
+    ['moved', 'sum.moved'],
     ['ok', 'sum.ok'],
   ]
   let total = 0

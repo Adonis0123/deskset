@@ -74,6 +74,25 @@ export interface DeskDriver {
   step(uuid: string, direction: 'left' | 'right'): Promise<void>
   open(placement: Placement): Promise<void>
   maximize(windowId: number): Promise<void>
+  /**
+   * Moves a window Apply just opened from another Display's current Desktop to the current Desktop of the Display
+   * `uuid`. A browser opens its new window on the Display of its last active window, not where Apply asked.
+   */
+  bringToDisplay(windowId: number, uuid: string): Promise<void>
+  /**
+   * Moves the window `windowId` of `app` to the Desktop the Display `uuid` shows now (ADR-0002): assigns the app to
+   * it in the Dock's Assign To menu, waits for the window, then sets the assignment back to None in every case.
+   * The Dock moves every window of the app, so Apply calls it only for an app with one window. Throws when the app
+   * has a Dock assignment of its own, has no Dock icon, or the window did not arrive.
+   */
+  moveWindow(windowId: number, app: string, uuid: string): Promise<void>
+  /** Adds one Desktop after the Display's last in Mission Control and waits until it is there (ADR-0003). */
+  addDesktop(uuid: string): Promise<void>
+  /**
+   * Removes the Desktop `spaceId` of the Display in Mission Control and waits until it is gone (ADR-0003). Its
+   * windows would go to another Desktop, so Apply calls it only for an empty Desktop past the Layout's.
+   */
+  removeDesktop(uuid: string, spaceId: number): Promise<void>
   notify(title: string, body: string): Promise<void>
 }
 
@@ -102,8 +121,11 @@ export type PlacementStatus =
   | 'display-missing'
   | 'desktop-missing'
 
-/** After Apply, `open` Placements become `opened`, `timeout` or `failed`. */
-export type ApplyStatus = Exclude<PlacementStatus, 'open'> | 'opened' | 'timeout' | 'failed'
+/**
+ * After Apply, `open` Placements become `opened`, `timeout` or `failed`, and a `movable` `misplaced` one becomes
+ * `moved` (or stays `misplaced` with an `error`).
+ */
+export type ApplyStatus = Exclude<PlacementStatus, 'open'> | 'opened' | 'moved' | 'timeout' | 'failed'
 
 export interface WindowLocation {
   display: string
@@ -115,11 +137,13 @@ export interface WindowLocation {
 export interface PlacementResult<S extends string = PlacementStatus> {
   placement: Placement
   status: S
-  /** The window that satisfies the Placement (`ok`, `opened`) or sits elsewhere (`misplaced`). */
+  /** The window that satisfies the Placement (`ok`, `opened`, `moved`) or sits elsewhere (`misplaced`). */
   windowId?: number
   /** Where the Misplaced Window is. */
   foundOn?: WindowLocation
-  /** Why `failed` or `timeout`, or a note on an `opened` window that could not be resized. */
+  /** `misplaced` only: its app has no other window, so Apply moves it through the Dock (ADR-0002). */
+  movable?: boolean
+  /** Why `failed` or `timeout`, why a `misplaced` window could not be moved, or a note on an `opened` window. */
   error?: string
 }
 
@@ -145,6 +169,14 @@ export interface DisplayResult<S extends string = PlacementStatus> {
   currentDesktop?: number
   /** Desktops the Display has now; 0 when not connected. */
   desktopsFound: number
+  /** Apply only: Desktops it added because the Display had fewer than the Layout (ADR-0003). */
+  desktopsAdded?: number
+  /** Apply only: empty Desktops past the Layout's that it removed. */
+  desktopsRemoved?: number
+  /** Apply only: Desktops past the Layout's it left because they have windows, are shown now or could not go. */
+  desktopsKept?: number
+  /** Apply only: why adding or removing a Desktop stopped. */
+  desktopsError?: string
   desktops: DesktopResult<S>[]
 }
 

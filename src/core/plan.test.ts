@@ -102,6 +102,16 @@ describe('plan', () => {
     assert.equal(slack.status, 'misplaced')
     assert.equal(slack.windowId, 7)
     assert.deepEqual(slack.foundOn, { display: 'A', displayName: 'Display A', desktop: 2 })
+    assert.equal(slack.movable, true, 'its app has no other window, so Apply can move it')
+  })
+
+  it('does not mark a Misplaced Window movable when its app has another window anywhere', () => {
+    const p = plan(layout({ A: [[{ app: SLACK }], []] }), {
+      displays: [display('A', [[], [win(7, SLACK)]]), display('B', [[win(8, SLACK)]])],
+    })
+    const slack = p.displays[0]!.desktops[0]!.placements[0]!
+    assert.equal(slack.status, 'misplaced')
+    assert.equal(slack.movable, undefined)
   })
 
   it('asks for a window by hand when every window of the app is claimed, and opens an app with none', () => {

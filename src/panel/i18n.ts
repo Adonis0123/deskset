@@ -102,19 +102,21 @@ const en = {
   'st.desktopMissing': 'Desktop missing',
   'st.needsNewWindow': 'Open another window by hand',
   'st.opened': 'Opened',
+  'st.moved': 'Moved here',
   'st.timeout': 'Timed out',
   'st.failed': 'Failed',
   'st.other': '{status}',
   'stTip.ok': 'A window of this app is already on this Desktop.',
   'stTip.open': 'Apply opens it on this Desktop.',
   'stTip.misplaced':
-    'Apply leaves this window where it is. Move it to this Desktop by hand if you want it here.',
+    'Apply leaves this window where it is: its app has other windows, or a Dock assignment of its own. Move it here by hand if you want it here.',
   'stTip.displayMissing': 'Connect this Display, then Apply again.',
-  'stTip.desktopMissing':
-    'Add Desktops in Mission Control (Ctrl+↑, then + at the top right); deskset does not create them.',
+  'stTip.desktopMissing': 'Apply adds the missing Desktops in Mission Control.',
   'stTip.needsNewWindow':
     "This app's windows are all in use on other Desktops, and Apply cannot make it open one more. Open another window on this Desktop by hand (for example ⌘N).",
   'stTip.opened': 'Apply opened it on this Desktop.',
+  'stTip.moved': 'Apply moved its window to this Desktop.',
+  'stTip.misplacedMovable': 'Apply moves this window here: its app has only this one window.',
   'stTip.timeout': 'The window did not appear in time. Open it by hand or Apply again.',
   'stTip.failed': 'The app did not open. Open it by hand or Apply again.',
 
@@ -126,6 +128,7 @@ const en = {
   'sum.desktopMissing': '{n} on a missing Desktop',
   'sum.displayMissing': '{n} on a missing Display',
   'sum.opened': '{n} opened',
+  'sum.moved': '{n} moved',
   'sum.timeout': '{n} timed out',
   'sum.failed': '{n} failed',
 
@@ -265,17 +268,21 @@ const zh: Record<MessageKey, string> = {
   'st.desktopMissing': '缺少桌面',
   'st.needsNewWindow': '需手动再开一个窗口',
   'st.opened': '已打开',
+  'st.moved': '已挪过来',
   'st.timeout': '超时',
   'st.failed': '失败',
   'st.other': '{status}',
   'stTip.ok': '这个应用已有窗口在此桌面上。',
   'stTip.open': '应用布局时会在此桌面打开它。',
-  'stTip.misplaced': '应用布局不会挪动这个窗口。想放到这里，请手动拖过来。',
+  'stTip.misplaced':
+    '应用布局不会挪动这个窗口：它的应用还有别的窗口，或在 Dock 里有自己的桌面分配。想放到这里，请手动拖过来。',
   'stTip.displayMissing': '连接这块显示器后再应用布局。',
-  'stTip.desktopMissing': '在调度中心添加桌面（Ctrl+↑，再点右上角的 +）；deskset 不会创建桌面。',
+  'stTip.desktopMissing': '应用布局时会在调度中心补上缺少的桌面。',
   'stTip.needsNewWindow':
     '这个应用的窗口都在别的桌面上用着，应用布局没法让它多开一个；请在这个桌面手动再开一个（例如 ⌘N）。',
   'stTip.opened': '应用布局时已在此桌面打开。',
+  'stTip.moved': '应用布局时已把它的窗口挪到此桌面。',
+  'stTip.misplacedMovable': '这个应用只有这一个窗口，应用布局时会把它挪过来。',
   'stTip.timeout': '窗口没有按时出现。请手动打开，或再应用一次。',
   'stTip.failed': '应用没有打开。请手动打开，或再应用一次。',
 
@@ -287,6 +294,7 @@ const zh: Record<MessageKey, string> = {
   'sum.desktopMissing': '{n} 个缺少桌面',
   'sum.displayMissing': '{n} 个所在显示器未连接',
   'sum.opened': '{n} 个已打开',
+  'sum.moved': '{n} 个已挪过来',
   'sum.timeout': '{n} 个超时',
   'sum.failed': '{n} 个失败',
 

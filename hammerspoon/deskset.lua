@@ -58,6 +58,160 @@ function M.maximize(id)
   return "ok"
 end
 
+-- Polls `get` every 100 ms for up to `ms`; its first non-nil result, or nil.
+local function waitFor(ms, get)
+  for _ = 1, math.ceil(ms / 100) do
+    local v = get()
+    if v ~= nil then return v end
+    hs.timer.usleep(100000)
+  end
+end
+
+local function children(e) return (e and e:attributeValue("AXChildren")) or {} end
+
+-- The Dock item of the app at `path`, matched by its AXURL so the app's name and the system language do not matter.
+local function dockItem(path)
+  local dock = hs.application.find("com.apple.dock")
+  if not dock then return nil end
+  for _, list in ipairs(children(hs.axuielement.applicationElement(dock))) do
+    for _, item in ipairs(children(list)) do
+      local url = item:attributeValue("AXURL")
+      local s = type(url) == "table" and url.url or url
+      if type(s) == "string" then
+        s = s:gsub("^file://", ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end):gsub("/$", "")
+        if s == path then return item end
+      end
+    end
+  end
+end
+
+-- Assigns an app to a Desktop in its Dock menu, Options > Assign To (ADR-0002). `n` is the Display's number in
+-- Mission Control order (1-based) and `displays` how many there are; `n` 0 chooses None. The section is found by
+-- position: after the last separator of the Options submenu come the header, All Desktops, one item per Display
+-- ("This Desktop" with one Display) and None. Assigning needs None checked first: otherwise the app has an
+-- assignment of the person's own, which clearing it later would erase.
+function M.assign(bundleId, n, displays)
+  local path = hs.application.pathForBundleID(bundleId)
+  if not path or path == "" then return "no-app" end
+  local item = dockItem(path)
+  if not item then return "no-dock-item" end
+  item:performAction("AXShowMenu")
+  local menu = waitFor(1000, function() return children(item)[1] end)
+  if not menu then return "no-menu" end
+  local function give(reason)
+    menu:performAction("AXCancel")
+    return reason
+  end
+  local options
+  for _, c in ipairs(children(menu)) do
+    if #children(c) > 0 then options = c break end
+  end
+  if not options then return give("no-options") end
+  options:performAction("AXPress")
+  local items = waitFor(1000, function()
+    local sub = children(options)[1]
+    local list = children(sub)
+    return #list > 0 and list or nil
+  end)
+  if not items then return give("no-options") end
+  local start = 0
+  for i, c in ipairs(items) do
+    if (c:attributeValue("AXTitle") or "") == "" and c:attributeValue("AXEnabled") == false then start = i end
+  end
+  local section = {}
+  for i = start + 1, #items do table.insert(section, items[i]) end
+  local expected = displays == 1 and 4 or 3 + displays
+  if #section ~= expected then return give("menu-shape") end
+  local none = section[#section]
+  if n == 0 then
+    none:performAction("AXPress")
+    return "ok"
+  end
+  local mark = none:attributeValue("AXMenuItemMarkChar")
+  if mark == nil or mark == "" then return give("assigned") end
+  if n < 1 or n > displays then return give("bad-display") end
+  section[2 + n]:performAction("AXPress")
+  return "ok"
+end
+
+-- Mission Control's group for one Display in WindowManager's Accessibility tree (macOS 27), matched by frame.
+local function missionControlGroup(screen)
+  local wm = hs.application.find("com.apple.WindowManager")
+  if not wm then return nil end
+  local f = screen:fullFrame()
+  for _, g in ipairs(children(hs.axuielement.applicationElement(wm))) do
+    local fr = g:attributeValue("AXFrame")
+    if fr and math.abs(fr.x - f.x) < 1 and math.abs(fr.y - f.y) < 1 then return g end
+  end
+end
+
+-- Adds or removes a Desktop in Mission Control's Spaces Bar (ADR-0003). The CLI opens Mission Control first and
+-- closes it after. `op` "add" presses the + button; "remove" removes Desktop `index` of `count`, refusing when the
+-- bar lists another number of Spaces (a full-screen app has its own). The Desktop list appears only while the mouse
+-- is over the top of the Display, so the mouse goes there and back.
+function M.spacesBar(uuid, op, index, count)
+  local s = screenFor(uuid)
+  if not s then return "no-display" end
+  local f = s:fullFrame()
+  local back = hs.mouse.absolutePosition()
+  local function find()
+    local bar
+    for _, c in ipairs(children(missionControlGroup(s))) do
+      if c:attributeValue("AXIdentifier") == "mc.spaces" then bar = c end
+    end
+    if not bar then return nil end
+    local list, add
+    for _, c in ipairs(children(bar)) do
+      if c:attributeValue("AXRole") == "AXList" then list = c end
+      if c:attributeValue("AXIdentifier") == "mc.spaces.add" then add = c end
+    end
+    if op == "add" and add then return { add = add } end
+    if op == "remove" and list then return { list = list } end
+  end
+  local i = 0
+  local found = waitFor(3000, function()
+    i = i + 1
+    hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.mouseMoved, { x = f.x + f.w / 2 + i % 3, y = f.y + 8 }):post()
+    return find()
+  end)
+  local function done(answer)
+    hs.mouse.absolutePosition(back)
+    return answer
+  end
+  if not found then return done("no-spaces-bar") end
+  if op == "add" then
+    found.add:performAction("AXPress")
+    return done("ok")
+  end
+  local buttons = children(found.list)
+  if #buttons ~= count then return done("spaces-differ") end
+  local b = buttons[index]
+  if not b then return done("bad-index") end
+  b:performAction("AXRemoveDesktop")
+  return done("ok")
+end
+
+-- Closes Mission Control with Escape, only when it is open: otherwise Escape would reach the frontmost app.
+function M.closeMissionControl()
+  local wm = hs.application.find("com.apple.WindowManager")
+  if wm and #children(hs.axuielement.applicationElement(wm)) > 0 then
+    hs.eventtap.event.newKeyEvent({}, "escape", true):post()
+    hs.eventtap.event.newKeyEvent({}, "escape", false):post()
+  end
+  return "ok"
+end
+
+-- Moves a window Apply just opened to the Desktop the Display `uuid` shows now. The window must be on a Desktop
+-- shown now (Accessibility sees no other), which is where a browser puts a new window on the wrong Display.
+function M.toScreen(id, uuid)
+  local w = hs.window.get(id)
+  if not w then return "no-window" end
+  local s = screenFor(uuid)
+  if not s then return "no-display" end
+  w:moveToScreen(s, false, true, 0)
+  return "ok"
+end
+
 function M.notify(title, body)
   hs.notify.new({ title = title, informativeText = body, withdrawAfter = 8 }):send()
   return "ok"

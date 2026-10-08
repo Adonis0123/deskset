@@ -78,7 +78,14 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
             level: 'warn',
             id: `display.${spec.uuid}.desktops`,
             message: `Display ${spec.name} has ${have} Desktop${have === 1 ? '' : 's'}, the layout needs ${need}`,
-            fix: `add ${need - have} in Mission Control (Ctrl+↑, then + at the top right of ${spec.name}); deskset does not create Desktops`,
+            fix: 'run `deskset apply`, which adds the missing Desktops in Mission Control',
+          })
+        else if (have > need)
+          findings.push({
+            level: 'warn',
+            id: `display.${spec.uuid}.desktops`,
+            message: `Display ${spec.name} has ${have} Desktops, the layout needs ${need}`,
+            fix: 'run `deskset apply`, which removes the extra Desktops at the end while they are empty; move or close the windows on any you want gone, or run `deskset snapshot` to keep them in the layout',
           })
         else
           findings.push({

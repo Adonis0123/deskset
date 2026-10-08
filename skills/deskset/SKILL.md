@@ -7,11 +7,11 @@ metadata:
 
 # deskset
 
-`deskset` keeps a Layout in `~/.config/deskset/layout.json`: each Display (by UUID), its Desktops in Mission Control order, and the apps (Placements) on each. `apply` opens what is missing on its Desktop; it never closes apps, never moves windows and never creates Desktops (macOS 27 cannot move a window between Desktops). macOS only, Node 22.18+, Hammerspoon.
+`deskset` keeps a Layout in `~/.config/deskset/layout.json`: each Display (by UUID), its Desktops in Mission Control order, and the apps (Placements) on each. `apply` adds missing Desktops, removes empty extra ones, opens what is missing on its Desktop and moves a misplaced window when its app has only that one; it never closes apps. macOS only, Node 22.18+, Hammerspoon.
 
 ## Hard rules
 
-- **Apply takes over the screen** for a few seconds: it switches Desktops and moves the mouse. Tell the user before running `deskset apply`, and do not run it while they are typing.
+- **Apply takes over the screen** for a few seconds: it switches Desktops, opens Mission Control and Dock menus, and moves the mouse. Tell the user before running `deskset apply`, and do not run it while they are typing.
 - **Show before you change.** Read-only commands first: `status`, `doctor`, `snapshot` without `--yes`.
 - Exit code `10` means a change was shown and waits for confirmation (`snapshot` over an existing layout, `doctor --fix`, `install`). Show the user what it printed, ask, and only after a clear yes run the same command with `--yes`. Never add `--yes` on your own.
 - Edit `layout.json` only for what the CLI cannot do (a Placement's `url` or `path`, or the `ignore` list), keep `schemaVersion: 1`, and run `deskset status` afterwards to validate it.

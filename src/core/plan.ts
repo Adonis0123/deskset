@@ -30,7 +30,7 @@ function currentDesktop(live: DeskDisplay): { currentDesktop?: number } {
  * 2. A window counted for one Placement never satisfies another.
  * 3. An unmatched Placement with `url`, or of a browser, is `open` (Apply always opens a new window for it).
  *    Otherwise it is `misplaced` when the app has an unclaimed window on another Desktop (that window is then
- *    claimed); `needs-new-window` when the app has windows but all are claimed (`open` would only bring the
+ *    claimed), and `movable` too when that is the app's only window on the desk; `needs-new-window` when the app has windows but all are claimed (`open` would only bring the
  *    app forward, not make a window); else `open`.
  * 4. A Display that is not connected makes its Placements `display-missing`; Desktops past the ones the Display
  *    has make theirs `desktop-missing`.
@@ -96,6 +96,8 @@ export function plan(layout: Layout, state: { displays: DeskDisplay[] }): Plan {
         p.status = 'misplaced'
         p.windowId = stray.window.id
         p.foundOn = stray.where
+        // The Dock moves every window of the app, so only an app with this one window is moved (ADR-0002).
+        if (ofApp.length === 1) p.movable = true
       }
 
   // What else is open on each Desktop, so the difference from the real desk shows.

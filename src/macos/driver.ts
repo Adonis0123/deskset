@@ -1,8 +1,10 @@
-// The real DeskDriver (spec §4): reads with desk-read, switches and fills through Hammerspoon, opens with `open`.
+// The real DeskDriver (spec §4): reads with desk-read, switches, fills and moves through Hammerspoon, opens with
+// `open`.
 import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { CHROMIUM } from '../core/browsers.ts'
+import { CHROMIUM, CHROMIUM_DATA } from '../core/browsers.ts'
 import type { Env } from '../core/paths.ts'
 import type { DeskDriver, Placement } from '../core/types.ts'
 import { readDesk } from './desk-read.ts'
@@ -13,11 +15,78 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** How long one Ctrl+←/→ may take before `step` gives up (the slide animation is about half a second). */
 const STEP_TIMEOUT_MS = 2000
 
-/** The arguments `open` gets for a Placement. */
-export function openArgs(p: Placement, home: string): string[] {
+/** How long the Dock may take to move a window after it was assigned (ADR-0002). */
+const MOVE_TIMEOUT_MS = 3000
+
+/** How long Mission Control stays open after a Desktop change, so the change is not undone (ADR-0003). */
+const MISSION_CONTROL_SETTLE_MS = 1500
+
+/** How long Mission Control may take to add or remove a Desktop (ADR-0003). */
+const DESKTOPS_TIMEOUT_MS = 4000
+
+/** What deskset.lua's `spacesBar` answers, as the reason a Desktop was not added or removed. */
+export function spacesBarError(answer: string): string {
+  switch (answer) {
+    case 'spaces-differ':
+      return 'Mission Control lists another number of Spaces than deskset sees, for example a full-screen app; deskset does not guess which one to remove'
+    case 'no-spaces-bar':
+      return "Mission Control's Desktop bar did not appear"
+    default:
+      return `Hammerspoon answered "${answer}"`
+  }
+}
+
+/** What deskset.lua's `assign` answers, as the reason a move did not happen. */
+export function assignError(answer: string): string {
+  switch (answer) {
+    case 'assigned':
+      return 'the app has a Desktop assignment of its own in its Dock menu (Options > Assign To), which deskset keeps'
+    case 'no-dock-item':
+      return 'the app has no Dock icon'
+    case 'no-app':
+      return 'macOS does not know where the app is installed'
+    case 'menu-shape':
+    case 'no-options':
+    case 'no-menu':
+      return `the Dock menu did not look as expected (${answer})`
+    default:
+      return `Hammerspoon answered "${answer}"`
+  }
+}
+
+/**
+ * The profile a Chromium browser used last (`profile.last_used` in its `Local State`), or undefined. Naming it
+ * makes `--new-window` open a window even while the browser shows its profile picker, as after a crash.
+ */
+export function lastProfile(
+  app: string,
+  home: string,
+  read = (f: string) => readFileSync(f, 'utf8'),
+): string | undefined {
+  const dir = CHROMIUM_DATA[app]
+  if (!dir) return undefined
+  try {
+    const name = JSON.parse(read(join(home, 'Library', 'Application Support', dir, 'Local State')))?.profile
+      ?.last_used
+    return typeof name === 'string' && /^[\w .-]+$/.test(name) ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The arguments `open` gets for a Placement; `profile` is a Chromium browser's profile directory. */
+export function openArgs(p: Placement, home: string, profile?: string): string[] {
   const path = p.path?.startsWith('~/') ? join(home, p.path.slice(2)) : p.path
   if (CHROMIUM.includes(p.app))
-    return ['-n', '-b', p.app, '--args', '--new-window', ...(p.url ? [p.url] : [])]
+    return [
+      '-n',
+      '-b',
+      p.app,
+      '--args',
+      '--new-window',
+      ...(profile ? [`--profile-directory=${profile}`] : []),
+      ...(p.url ? [p.url] : []),
+    ]
   return ['-b', p.app, ...(p.url ? [p.url] : []), ...(path ? [path] : [])]
 }
 
@@ -68,6 +137,43 @@ export function createDriver(env: Env): DeskDriver {
     const r = await hsEval(env, lua)
     if (r !== 'ok') throw new Error(`${what}: Hammerspoon answered "${r}"`)
   }
+  /**
+   * Opens Mission Control, runs one Spaces Bar change, closes Mission Control again in every case, then waits until
+   * `done` holds for the Display's space ids. Closing it while the change still animates undoes a removal, so it
+   * stays open a moment first (1.5 s was enough in every run on macOS 27.0.1).
+   */
+  const spacesBar = async (
+    uuid: string,
+    op: 'add' | 'remove',
+    index: number,
+    count: number,
+    done: (ids: number[]) => boolean,
+  ) => {
+    await open(['-a', 'Mission Control'])
+    let answer = ''
+    try {
+      answer = await hsEval(
+        env,
+        `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count})`,
+        10,
+      )
+      if (answer === 'ok') await sleep(MISSION_CONTROL_SETTLE_MS)
+    } finally {
+      await hsEval(env, 'return deskset.closeMissionControl()').catch(() => '')
+      // Let Mission Control close before the next read or key press.
+      await sleep(700)
+    }
+    if (answer !== 'ok') throw new Error(spacesBarError(answer))
+    const deadline = Date.now() + DESKTOPS_TIMEOUT_MS
+    for (;;) {
+      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      if (!d) throw new Error('the Display was disconnected')
+      if (done(d.desktops.map((desk) => desk.spaceId))) return
+      if (Date.now() >= deadline)
+        throw new Error(`Mission Control did not ${op} the Desktop within ${DESKTOPS_TIMEOUT_MS / 1000} s`)
+      await sleep(250)
+    }
+  }
   const current = async (uuid: string) =>
     (await readDesk(env)).displays.find((d) => d.uuid === uuid)?.currentSpaceId
   return {
@@ -95,9 +201,52 @@ export function createDriver(env: Env): DeskDriver {
         await safari(make)
         return
       }
-      await open(openArgs(p, home))
+      await open(openArgs(p, home, lastProfile(p.app, home)))
     },
     maximize: (id) => expect(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
+    async moveWindow(windowId, app, uuid) {
+      const state = await readDesk(env)
+      const n = state.displays.findIndex((d) => d.uuid === uuid) + 1
+      if (n === 0) throw new Error('the Display was disconnected')
+      const assign = (k: number) =>
+        hsEval(env, `return deskset.assign(${luaString(app)}, ${k}, ${state.displays.length})`)
+      const answer = await assign(n)
+      if (answer !== 'ok') throw new Error(assignError(answer))
+      let arrived = false
+      const deadline = Date.now() + MOVE_TIMEOUT_MS
+      try {
+        while (!arrived && Date.now() < deadline) {
+          await sleep(200)
+          const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+          const here = d?.desktops.find((desk) => desk.spaceId === d.currentSpaceId)
+          arrived = here?.windows.some((w) => w.id === windowId) ?? false
+        }
+      } catch {
+        // A failed read counts as not arrived; the assignment is cleared below either way.
+      }
+      // Always cleared: the assignment would move the app's future windows too.
+      const cleared = await assign(0).catch((err: unknown) => String(err))
+      if (cleared !== 'ok')
+        throw new Error(
+          `could not clear the Dock assignment (${cleared}); set the app's Dock menu Options > Assign To back to None`,
+        )
+      if (!arrived) throw new Error('the window did not arrive')
+    },
+    bringToDisplay: (id, uuid) =>
+      expect(`return deskset.toScreen(${Number(id)}, ${luaString(uuid)})`, 'bring the window to its Display'),
+    async addDesktop(uuid) {
+      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      if (!d) throw new Error('the Display was disconnected')
+      const before = d.desktops.length
+      await spacesBar(uuid, 'add', 0, before, (ids) => ids.length > before)
+    },
+    async removeDesktop(uuid, spaceId) {
+      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      if (!d) throw new Error('the Display was disconnected')
+      const index = d.desktops.findIndex((desk) => desk.spaceId === spaceId) + 1
+      if (index === 0) return
+      await spacesBar(uuid, 'remove', index, d.desktops.length, (ids) => !ids.includes(spaceId))
+    },
     notify: (title, body) =>
       expect(`return deskset.notify(${luaString(title)}, ${luaString(body)})`, 'notify'),
   }

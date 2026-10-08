@@ -130,7 +130,16 @@ describe('doctor', () => {
     const b = r.findings.find((f) => f.id === 'display.B.desktops')!
     assert.equal(b.level, 'warn')
     assert.equal(b.message, 'Display Studio has 2 Desktops, the layout needs 3')
-    assert.match(b.fix!, /add 1 in Mission Control/)
+    assert.match(b.fix!, /deskset apply/)
+  })
+
+  it('warns when a Display has more Desktops than the layout', async () => {
+    const desk = new FakeDesk([disp('A', 3), disp('B', 3)])
+    const r = await runDoctor(input({ readState: () => desk.readState() }))
+    const a = r.findings.find((f) => f.id === 'display.A.desktops')!
+    assert.equal(a.level, 'warn')
+    assert.equal(a.message, 'Display Built-in has 3 Desktops, the layout needs 2')
+    assert.match(a.fix!, /removes the extra Desktops at the end while they are empty/)
   })
 
   it('fails while a Mission Control setting is on and marks each fixable', async () => {

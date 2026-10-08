@@ -38,6 +38,12 @@ export interface FakeDeskOptions {
   onOpen?: OpenBehavior | ((p: Placement) => OpenBehavior)
   /** Uuids whose Ctrl+←/→ does nothing. */
   stuck?: string[]
+  /** Apps whose `moveWindow` throws, as for an app with its own Dock assignment. */
+  moveFails?: string[]
+  /** Uuids whose `addDesktop` and `removeDesktop` throw. */
+  desktopsFail?: string[]
+  /** Uuid of the Display whose current Desktop gets every new window, as a browser does; default the focused one. */
+  openOn?: string
 }
 
 export function win(id: number, app: string, extra: Partial<DeskWindow> = {}): DeskWindow {
@@ -118,13 +124,61 @@ export class FakeDesk implements DeskDriver {
     const how = typeof rule === 'function' ? rule(placement) : rule
     if (how === 'fail') throw new Error('the app would not start')
     if (how === 'never') return
-    const d = this.display(this.focused!)
+    const d = this.display(this.opts.openOn ?? this.focused!)
     this.pending.push({
       at: this.reads + how,
       display: d.uuid,
       desk: d.current,
       window: win(this.nextId++, placement.app, placement.url ? { url: placement.url } : {}),
     })
+  }
+
+  /** Like the Dock: takes the window from wherever it is to the Display's current Desktop. */
+  async moveWindow(windowId: number, app: string, uuid: string): Promise<void> {
+    this.calls.push(`move ${windowId} ${uuid}`)
+    if (this.opts.moveFails?.includes(app)) throw new Error('the app has a Dock assignment of its own')
+    const to = this.display(uuid)
+    for (const d of this.displays)
+      for (const desk of d.desktops) {
+        const i = desk.windows.findIndex((w) => w.id === windowId)
+        if (i < 0) continue
+        const [w] = desk.windows.splice(i, 1)
+        to.desktops[to.current]?.windows.push(w!)
+        return
+      }
+    throw new Error(`fake: no window ${windowId}`)
+  }
+
+  async bringToDisplay(windowId: number, uuid: string): Promise<void> {
+    this.calls.push(`bring ${windowId} ${uuid}`)
+    const to = this.display(uuid)
+    for (const d of this.displays) {
+      const desk = d.desktops[d.current]
+      const i = desk?.windows.findIndex((w) => w.id === windowId) ?? -1
+      if (i < 0) continue
+      const [w] = desk!.windows.splice(i, 1)
+      to.desktops[to.current]?.windows.push(w!)
+      return
+    }
+    throw new Error(`fake: window ${windowId} is not on a current Desktop`)
+  }
+
+  async addDesktop(uuid: string): Promise<void> {
+    this.calls.push(`add desktop ${uuid}`)
+    if (this.opts.desktopsFail?.includes(uuid)) throw new Error('Mission Control did not answer')
+    const d = this.display(uuid)
+    const top = Math.max(0, ...this.displays.flatMap((x) => x.desktops.map((desk) => desk.spaceId)))
+    d.desktops.push({ spaceId: top + 1, windows: [] })
+  }
+
+  async removeDesktop(uuid: string, spaceId: number): Promise<void> {
+    this.calls.push(`remove desktop ${uuid} ${spaceId}`)
+    if (this.opts.desktopsFail?.includes(uuid)) throw new Error('Mission Control did not answer')
+    const d = this.display(uuid)
+    const i = d.desktops.findIndex((desk) => desk.spaceId === spaceId)
+    if (i < 0) throw new Error(`fake: no Desktop ${spaceId}`)
+    if (i < d.current) d.current--
+    d.desktops.splice(i, 1)
   }
 
   async maximize(windowId: number): Promise<void> {
