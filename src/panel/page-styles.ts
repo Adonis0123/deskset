@@ -217,8 +217,11 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .icon-btn:disabled { color: var(--faint); cursor: not-allowed; }
 .top-actions .icon-btn { width: var(--ctl-h); height: var(--ctl-h); border-color: var(--border-strong); background: var(--surface); }
 .top-actions .icon-btn:hover { background: var(--hover); }
-.lang-btn { font-size: 12.5px; font-weight: var(--button-weight); color: var(--btn-text); padding: 0 10px; }
-.top-actions .icon-btn.lang-btn { width: auto; }
+.lang-switch { display: inline-flex; align-items: center; gap: 2px; height: var(--ctl-h); padding: 2px; border: 1px solid var(--border-strong); border-radius: var(--ctl-radius); background: var(--surface); }
+.lang-switch button { height: 100%; min-width: 36px; padding: 0 9px; border: 0; border-radius: calc(var(--ctl-radius) - 2px); background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: var(--button-weight); cursor: pointer; }
+.lang-switch button[aria-pressed=false]:hover { background: var(--hover); color: var(--text); }
+.lang-switch button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); cursor: default; }
+.lang-switch button:focus-visible { outline: var(--focus-outline); outline-offset: 1px; }
 .link-btn { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-weight: var(--strong-weight); cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
 .btn:focus-visible, .icon-btn:focus-visible, .link-btn:focus-visible { outline: var(--focus-outline); outline-offset: 2px; box-shadow: var(--focus-ring); }

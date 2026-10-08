@@ -340,3 +340,13 @@ export function shouldReload(s: {
       !showingApply,
   )
 }
+
+/**
+ * The page's language: the host's `en` or `zh` when it set one, else the viewer's saved choice, else `zh` for a
+ * Chinese browser and `en` for any other.
+ */
+export function pickLang(host: string, saved: string, browser: string): 'en' | 'zh' {
+  if (host === 'en' || host === 'zh') return host
+  if (saved === 'en' || saved === 'zh') return saved
+  return /^zh/i.test(browser) ? 'zh' : 'en'
+}

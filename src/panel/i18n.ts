@@ -5,13 +5,23 @@
 
 type PanelLang = 'en' | 'zh'
 
+/** The language a Portal asks for: `auto` lets the viewer choose (saved choice, then browser language). */
+export type HostLang = 'auto' | PanelLang
+
+/** Checks the handler's `lang` option; absent means `auto`. Throws a TypeError that names the allowed values. */
+export function resolveLang(value: unknown): HostLang {
+  if (value === undefined) return 'auto'
+  if (value === 'auto' || value === 'en' || value === 'zh') return value
+  throw new TypeError(`panel lang must be "auto", "en" or "zh", not ${JSON.stringify(value)}`)
+}
+
 const en = {
   'top.tagline': 'Your Desktops and the apps on each.',
   'top.refresh': 'Refresh',
   'top.loading': 'Loading…',
   'top.refreshing': 'Refreshing…',
   'top.updated': 'Updated {at}',
-  'top.language': 'Switch language',
+  'top.language': 'Language',
   'theme.system': 'Theme: follow system',
   'theme.light': 'Theme: light',
   'theme.dark': 'Theme: dark',
@@ -176,7 +186,7 @@ const zh: Record<MessageKey, string> = {
   'top.loading': '加载中…',
   'top.refreshing': '刷新中…',
   'top.updated': '{at} 更新',
-  'top.language': '切换语言',
+  'top.language': '语言',
   'theme.system': '主题：跟随系统',
   'theme.light': '主题：浅色',
   'theme.dark': '主题：深色',

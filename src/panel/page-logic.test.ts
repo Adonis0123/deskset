@@ -9,6 +9,7 @@ import {
   diffKind,
   displayRows,
   mainView,
+  pickLang,
   placementDetail,
   placementName,
   shouldReload,
@@ -289,5 +290,19 @@ describe('shouldReload', () => {
   it('waits while an Apply result is still shown, then reloads', () => {
     assert.equal(shouldReload({ ...base, appliedAt: 90_000 }), false, 'shown for 10 s of 15')
     assert.equal(shouldReload({ ...base, appliedAt: 85_000 }), true, 'shown for 15 s')
+  })
+})
+
+describe('pickLang', () => {
+  it('uses the host language when the host fixed one, over the saved choice and the browser', () => {
+    assert.equal(pickLang('en', 'zh', 'zh-CN'), 'en')
+    assert.equal(pickLang('zh', 'en', 'en-US'), 'zh')
+  })
+  it('with auto or no host language: the saved choice, then the browser language', () => {
+    assert.equal(pickLang('auto', 'zh', 'en-US'), 'zh')
+    assert.equal(pickLang('auto', '', 'zh-TW'), 'zh')
+    assert.equal(pickLang('auto', '', 'fr'), 'en')
+    assert.equal(pickLang(undefined as unknown as string, 'en', 'zh-CN'), 'en', 'a page from an older server')
+    assert.equal(pickLang(undefined as unknown as string, '', ''), 'en')
   })
 })

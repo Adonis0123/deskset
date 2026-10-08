@@ -16,6 +16,7 @@ import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
+import { type HostLang, resolveLang } from './i18n.ts'
 import { pageBuild, renderPage } from './page.ts'
 import { type PanelTheme, resolveTheme } from './theme.ts'
 
@@ -59,6 +60,12 @@ export interface PanelHandlerOptions {
    * handler is created: an unknown token or a value that could leave its CSS declaration throws a TypeError.
    */
   theme?: PanelTheme
+  /**
+   * The page's language. `en` or `zh` wins over what the viewer saved and hides the page's own switch; `auto` (the
+   * default) keeps the viewer's saved choice, then the browser language. Checked when the handler is created: any
+   * other value throws a TypeError. Being a creation option, it changes only when the Portal creates the handler again.
+   */
+  lang?: HostLang
 }
 
 export type PanelHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<boolean>) & {
@@ -310,6 +317,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const readOnly = Boolean(opts.readOnly)
   const version = opts.version ?? PANEL_VERSION
   const theme = resolveTheme(opts.theme)
+  const lang = resolveLang(opts.lang)
   const token = randomBytes(32).toString('base64url')
   const serial = writeQueue()
   const runtime = opts.runtime
@@ -455,7 +463,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               "frame-ancestors 'self'",
             ].join('; '),
           })
-          res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme }))
+          res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme, lang }))
           return true
         }
         if (sub === '/api/health') {

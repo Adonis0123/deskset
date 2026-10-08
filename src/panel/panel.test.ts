@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { tildify } from '../core/paths.ts'
 import type { Layout } from '../core/types.ts'
 import { createRuntime, type RuntimeDeps } from '../runtime.ts'
@@ -867,5 +868,162 @@ describe('page', () => {
     assert.match(html, /<meta name="color-scheme" content="light">/)
     assert.match(html, /<body class="header-bar">/)
     assert.doesNotMatch(pageStyles(resolveTheme({ colorScheme: 'light' })), /prefers-color-scheme: dark/)
+  })
+})
+
+/** A stand-in for any DOM object the page touches: every property and call gives another stand-in. */
+function anyNode(): unknown {
+  const fn = () => {}
+  return new Proxy(fn, {
+    get: (_t, k) => {
+      if (k === Symbol.iterator) return function* () {}
+      if (k === Symbol.toPrimitive) return () => ''
+      if (k === 'then') return undefined
+      return anyNode()
+    },
+    set: () => true,
+    apply: () => anyNode(),
+    construct: () => anyNode() as object,
+  })
+}
+
+/**
+ * Runs the rendered page's script against a minimal fake DOM, with `saved` in localStorage and `browser` as
+ * navigator.language. Returns the language switch (and which side is marked), `<html lang>` and the stored preferences.
+ */
+function runPage(html: string, opts: { saved?: Record<string, string>; browser: string }) {
+  const json = (id: string) =>
+    new RegExp(`<script type="application/json" id="${id}">(.*?)</script>`).exec(html)![1]!
+  const script = /<script nonce="n">([\s\S]*?)<\/script>/.exec(html)![1]!
+  const store = new Map<string, string>()
+  if (opts.saved) store.set('deskset.panel.v1', JSON.stringify(opts.saved))
+  const listeners: Record<string, () => void> = {}
+  const langSwitch = { hidden: false, title: '', setAttribute: () => {} }
+  const option = (code: string) => {
+    const el = {
+      pressed: '',
+      setAttribute: (k: string, v: string) => {
+        if (k === 'aria-pressed') el.pressed = v
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'click') listeners[code] = fn
+      },
+    }
+    return el
+  }
+  const en = option('en')
+  const zh = option('zh')
+  const root = { lang: '', setAttribute: () => {}, removeAttribute: () => {} }
+  const els: Record<string, unknown> = {
+    'deskset-boot': { textContent: json('deskset-boot') },
+    'deskset-i18n': { textContent: json('deskset-i18n') },
+    lang: langSwitch,
+    'lang-en': en,
+    'lang-zh': zh,
+  }
+  const document = new Proxy(
+    {
+      getElementById: (id: string) => els[id] ?? anyNode(),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+      documentElement: root,
+      hidden: false,
+    },
+    { get: (t, k) => (k in t ? t[k as keyof typeof t] : anyNode()) },
+  )
+  runInNewContext(script, {
+    document,
+    window: anyNode(),
+    Node: class {},
+    navigator: { language: opts.browser },
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    },
+    fetch: () => new Promise(() => {}),
+    setInterval: () => 0,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  })
+  /** Which side of the switch is marked as the language in use. */
+  const marked = () => (en.pressed === 'true' ? 'en' : zh.pressed === 'true' ? 'zh' : '')
+  return { langSwitch, marked, root, store, click: (code: 'en' | 'zh') => listeners[code]?.() }
+}
+
+describe('panel language', () => {
+  it('refuses an unknown lang when the handler is created, naming the allowed values', () => {
+    const make = (lang: unknown) => () =>
+      createPanelHandler({
+        runtime: () => {
+          throw new Error('not used')
+        },
+        allowedHosts: ['127.0.0.1:1'],
+        lang: lang as PanelHandlerOptions['lang'],
+      })
+    for (const bad of ['fr', 'ZH', '', null, 1])
+      assert.throws(
+        make(bad),
+        (e: unknown) => e instanceof TypeError && /"auto", "en" or "zh"/.test(e.message),
+      )
+    for (const ok of [undefined, 'auto', 'en', 'zh']) assert.doesNotThrow(make(ok))
+  })
+
+  it('passes lang into the page boot data, auto when absent', async () => {
+    await withDesk(async (d) => {
+      for (const [lang, want, htmlLang] of [
+        [undefined, 'auto', 'en'],
+        ['auto', 'auto', 'en'],
+        ['en', 'en', 'en'],
+        ['zh', 'zh', 'zh-CN'],
+      ] as const) {
+        const { server, port } = await panel(d, lang ? { lang } : {})
+        try {
+          const html = await (await fetch(`http://127.0.0.1:${port}/`)).text()
+          const boot = JSON.parse(
+            /<script type="application\/json" id="deskset-boot">(.*?)<\/script>/.exec(html)![1]!,
+          )
+          assert.equal(boot.lang, want)
+          assert.match(html, new RegExp(`<html lang="${htmlLang}">`))
+        } finally {
+          server.close()
+        }
+      }
+    })
+  })
+
+  it('a host language wins over the saved choice and the browser, hides the switch and keeps the saved choice', () => {
+    const html = renderPage({ basePath: '', token: 't', nonce: 'n', lang: 'en' })
+    const page = runPage(html, { saved: { theme: 'dark', lang: 'zh' }, browser: 'zh-CN' })
+    assert.equal(page.root.lang, 'en')
+    assert.equal(page.langSwitch.hidden, true)
+    page.click('zh')
+    assert.equal(page.root.lang, 'en', 'a stray click changes nothing')
+    assert.deepEqual(JSON.parse(page.store.get('deskset.panel.v1')!), { theme: 'dark', lang: 'zh' })
+
+    const zh = runPage(renderPage({ basePath: '', token: 't', nonce: 'n', lang: 'zh' }), { browser: 'en-US' })
+    assert.equal(zh.root.lang, 'zh-CN')
+    assert.equal(zh.langSwitch.hidden, true)
+    assert.equal(zh.marked(), 'zh')
+    assert.equal(zh.store.size, 0, 'nothing saved for the viewer')
+  })
+
+  it('with auto the page keeps the saved choice, then the browser language, and shows the switch', () => {
+    for (const lang of ['auto', undefined] as const) {
+      const html = renderPage({ basePath: '', token: 't', nonce: 'n', ...(lang ? { lang } : {}) })
+      const saved = runPage(html, { saved: { lang: 'zh' }, browser: 'en-US' })
+      assert.equal(saved.root.lang, 'zh-CN')
+      assert.equal(saved.langSwitch.hidden, false)
+      assert.equal(saved.marked(), 'zh', 'the switch marks the language in use')
+      assert.equal(runPage(html, { browser: 'zh-TW' }).root.lang, 'zh-CN')
+      const en = runPage(html, { browser: 'fr' })
+      assert.equal(en.root.lang, 'en')
+      assert.equal(en.marked(), 'en')
+      en.click('en')
+      assert.equal(en.store.size, 0, 'clicking the language in use changes nothing')
+      en.click('zh')
+      assert.equal(en.root.lang, 'zh-CN', 'the switch works')
+      assert.equal(en.marked(), 'zh')
+      assert.equal(JSON.parse(en.store.get('deskset.panel.v1')!).lang, 'zh', 'and saves the choice')
+    }
   })
 })

@@ -9,6 +9,7 @@ import {
   diffKind,
   displayRows,
   mainView,
+  pickLang,
   placementDetail,
   placementName,
   shouldReload,
@@ -28,6 +29,7 @@ export const LOGIC_FUNCTIONS = [
   diffKind,
   displayRows,
   mainView,
+  pickLang,
   placementDetail,
   placementName,
   shouldReload,
@@ -66,7 +68,10 @@ const MAIN = String.raw`
     return p
   }
   function savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)) } catch {} }
-  let lang = prefs.lang || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en')
+  // A host that fixed the language (BOOT.lang 'en' or 'zh') wins and hides the switch; the viewer's saved choice is
+  // kept for when the host goes back to 'auto'.
+  const hostLang = BOOT.lang === 'en' || BOOT.lang === 'zh'
+  let lang = pickLang(BOOT.lang, prefs.lang, navigator.language || '')
 
   // ---------- text ----------
   function t(key, vars) {
@@ -249,10 +254,12 @@ const MAIN = String.raw`
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
     for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.getAttribute('data-i18n'))
     $('refresh').setAttribute('aria-label', t('top.refresh'))
+    // The switch shows both languages and marks the one in use; clicking the other one switches.
     const lb = $('lang')
-    lb.textContent = lang === 'zh' ? 'EN' : '中文'
+    lb.hidden = hostLang
     lb.setAttribute('aria-label', t('top.language'))
     lb.title = t('top.language')
+    for (const code of ['en', 'zh']) $('lang-' + code).setAttribute('aria-pressed', code === lang ? 'true' : 'false')
     const tb = $('theme')
     tb.hidden = BOOT.colorScheme !== 'auto'
     setKids(tb, icon(prefs.theme === 'light' ? 'sun' : prefs.theme === 'dark' ? 'moon' : 'monitor'))
@@ -791,15 +798,17 @@ const MAIN = String.raw`
   setInterval(tick, AUTO_REFRESH_MS)
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() })
   window.addEventListener('focus', tick)
-  $('lang').addEventListener('click', () => {
-    lang = lang === 'zh' ? 'en' : 'zh'
+  for (const code of ['en', 'zh']) $('lang-' + code).addEventListener('click', () => setLang(code))
+  function setLang(code) {
+    if (hostLang || code === lang) return
+    lang = code
     prefs.lang = lang
     savePrefs()
     renderStatic()
     renderAll()
     if (dlg.kind === 'snapshot') renderSnapshot()
     else if (dlg.kind === 'fix') renderFix()
-  })
+  }
   $('theme').addEventListener('click', () => {
     const order = CHOICES.theme
     prefs.theme = order[(order.indexOf(prefs.theme) + 1) % order.length]

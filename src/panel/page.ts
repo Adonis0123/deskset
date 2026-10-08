@@ -2,7 +2,7 @@
 // sideby src/panel/page.ts does it (sideby ADR-0006: the Kit starts as a copy): page-styles.ts (tokens and CSS),
 // page-script.ts (behaviour, with page-logic.ts helpers) and i18n.ts (English and Chinese text), under the CSP nonce.
 import { createHash } from 'node:crypto'
-import { MESSAGES } from './i18n.ts'
+import { type HostLang, MESSAGES } from './i18n.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
 import { type ResolvedTheme, resolveTheme } from './theme.ts'
@@ -16,6 +16,8 @@ export interface PageOptions {
   readOnly?: boolean
   /** Host theme from resolveTheme(); the default look when absent. */
   theme?: ResolvedTheme
+  /** The host's language; `en` or `zh` fixes the page's language and hides its switch. `auto` when absent. */
+  lang?: HostLang
 }
 
 /** JSON that is safe inside a `<script>` element: no `</script>`, `<!--` or line separators survive. */
@@ -60,9 +62,10 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
     build: buildId ?? pageBuild(),
     readOnly: Boolean(opts.readOnly),
     colorScheme: theme.colorScheme,
+    lang: opts.lang ?? 'auto',
   })
   return `<!doctype html>
-<html lang="en">
+<html lang="${opts.lang === 'zh' ? 'zh-CN' : 'en'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -84,7 +87,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
     </div>
     <div class="top-actions">
       <span id="updated" class="muted small">Loading…</span>
-      <button id="lang" class="icon-btn lang-btn" type="button">中文</button>
+      <span id="lang" class="lang-switch" role="group"><button id="lang-en" type="button" lang="en">EN</button><button id="lang-zh" type="button" lang="zh-CN">中文</button></span>
       <button id="theme" class="icon-btn" type="button" hidden></button>
       <button id="refresh" class="btn" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span class="hide-sm" data-i18n="top.refresh">Refresh</span></button>
     </div>
