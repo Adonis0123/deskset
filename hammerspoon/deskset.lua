@@ -86,10 +86,11 @@ local function dockItem(path)
 end
 
 -- Assigns an app to a Desktop in its Dock menu, Options > Assign To (ADR-0002). `n` is the Display's number in
--- Mission Control order (1-based) and `displays` how many there are; `n` 0 chooses None. The section is found by
--- position: after the last separator of the Options submenu come the header, All Desktops, one item per Display
--- ("This Desktop" with one Display) and None. Assigning needs None checked first: otherwise the app has an
--- assignment of the person's own, which clearing it later would erase.
+-- Mission Control order (1-based) and `displays` how many there are; `n` 0 chooses None. Options is the last item
+-- with a submenu: an app's own Dock items (ChatGPT's "More") come before it, Show All Windows, Hide and Quit after.
+-- The section is found by position: after the last separator of the Options submenu come the header, All
+-- Desktops, one item per Display ("This Desktop" with one Display) and None. Assigning needs None checked first:
+-- otherwise the app has an assignment of the person's own, which clearing it later would erase.
 function M.assign(bundleId, n, displays)
   local path = hs.application.pathForBundleID(bundleId)
   if not path or path == "" then return "no-app" end
@@ -104,7 +105,7 @@ function M.assign(bundleId, n, displays)
   end
   local options
   for _, c in ipairs(children(menu)) do
-    if #children(c) > 0 then options = c break end
+    if #children(c) > 0 then options = c end
   end
   if not options then return give("no-options") end
   options:performAction("AXPress")
