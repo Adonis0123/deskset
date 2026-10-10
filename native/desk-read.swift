@@ -2,13 +2,15 @@
 // (in front-to-back order).
 // Reading needs no Accessibility permission. Window titles are empty unless the calling process has
 // Screen Recording permission; deskset does not rely on them.
-// CGSCopyManagedDisplaySpaces and CGSCopySpacesForWindows are private but read-only, and still work on macOS 27.
+// CGSCopyManagedDisplaySpaces, CGSCopySpacesForWindows and CGSWindowIsOrderedIn are private but read-only, and
+// still work on macOS 27.
 import Cocoa
 
 typealias CGSConnection = Int32
 @_silgen_name("_CGSDefaultConnection") func _CGSDefaultConnection() -> CGSConnection
 @_silgen_name("CGSCopyManagedDisplaySpaces") func CGSCopyManagedDisplaySpaces(_ cid: CGSConnection) -> CFArray
 @_silgen_name("CGSCopySpacesForWindows") func CGSCopySpacesForWindows(_ cid: CGSConnection, _ mask: Int32, _ wids: CFArray) -> CFArray
+@_silgen_name("CGSWindowIsOrderedIn") func CGSWindowIsOrderedIn(_ cid: CGSConnection, _ wid: Int32, _ out: UnsafeMutablePointer<Bool>) -> Int32
 
 let cid = _CGSDefaultConnection()
 
@@ -66,10 +68,12 @@ struct Found {
   let name: String
   let title: String
   let rect: CGRect
+  let orderedIn: Bool
 }
 
 // Every window on each Desktop, grouped by space id.
 var bySpace: [Int: [Found]] = [:]
+var all: [Found] = []
 let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 for window in windows {
   guard (window[kCGWindowLayer as String] as? Int) == 0,
@@ -84,9 +88,13 @@ for window in windows {
   let rect = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
   if rect.width < 120 || rect.height < 80 { continue }
   if (window[kCGWindowAlpha as String] as? Double ?? 1) == 0 { continue }
+  // A window on another Desktop is ordered in; a hidden one (a popup not shown now) is not. Unknown counts as in.
+  var orderedIn = true
+  if CGSWindowIsOrderedIn(cid, Int32(id), &orderedIn) != 0 { orderedIn = true }
   let found = Found(
     id: id, bundle: bundle, name: app.localizedName ?? bundle,
-    title: window[kCGWindowName as String] as? String ?? "", rect: rect)
+    title: window[kCGWindowName as String] as? String ?? "", rect: rect, orderedIn: orderedIn)
+  all.append(found)
   for space in CGSCopySpacesForWindows(cid, 7, [id] as CFArray) as? [Int] ?? [] where spaceOwner[space] != nil {
     bySpace[space, default: []].append(found)
   }
@@ -97,9 +105,14 @@ for window in windows {
 // and side panels as such windows, which would otherwise read as extra browser windows), and it applies to every
 // app, because a real window of the same app lying almost entirely inside another on one Desktop is rare and
 // counting it is the worse mistake: a Placement would look satisfied by a popup.
+// A hidden popup can stay on the Desktop its window was on after that window went to another Desktop, so a window
+// that is not ordered in is compared with the app's ordered-in windows on every Desktop (frames are global, so
+// only Desktops of the same Display can contain it). A minimized window lying inside another is then not counted
+// either, and Apply opens the app again, which shows it.
 func isPopup(_ w: Found, among list: [Found]) -> Bool {
   let area = w.rect.width * w.rect.height
-  return list.contains { other in
+  let candidates = w.orderedIn ? list : list + all.filter { $0.orderedIn }
+  return candidates.contains { other in
     guard other.id != w.id, other.bundle == w.bundle,
       other.rect.width * other.rect.height > area
     else { return false }
