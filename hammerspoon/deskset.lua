@@ -213,6 +213,17 @@ function M.toScreen(id, uuid)
   return "ok"
 end
 
+-- Fills the Display `uuid` with a window the Dock just moved there (ADR-0002). The app still reports the frame it
+-- had on the old Display, so the target comes from `uuid`, never from `w:screen()`.
+function M.fit(id, uuid)
+  local w = hs.window.get(id)
+  if not w then return "no-window" end
+  local s = screenFor(uuid)
+  if not s then return "no-display" end
+  w:setFrame(s:frame(), 0)
+  return "ok"
+end
+
 function M.notify(title, body)
   hs.notify.new({ title = title, informativeText = body, withdrawAfter = 8 }):send()
   return "ok"

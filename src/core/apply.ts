@@ -193,7 +193,18 @@ async function moveOne(
     .find((desk) => desk.spaceId === spaceId)
     ?.windows.some((w) => w.id === p.windowId)
   if (!there) return stay('the window did not arrive')
-  return { placement: p.placement, status: 'moved', windowId: p.windowId! }
+  const result: PlacementResult<ApplyStatus> = {
+    placement: p.placement,
+    status: 'moved',
+    windowId: p.windowId!,
+  }
+  if (p.foundOn?.display !== uuid)
+    try {
+      await driver.fitToDisplay(p.windowId!, uuid)
+    } catch (err) {
+      result.error = `moved, but could not fit it to this Display: ${message(err)}`
+    }
+  return result
 }
 
 /** Takes the Display to Desktop `index` (space id `target`); the error to report when it cannot. */

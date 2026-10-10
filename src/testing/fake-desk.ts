@@ -40,6 +40,8 @@ export interface FakeDeskOptions {
   stuck?: string[]
   /** Apps whose `moveWindow` throws, as for an app with its own Dock assignment. */
   moveFails?: string[]
+  /** Whether `fitToDisplay` throws. */
+  fitFails?: boolean
   /** Uuids whose `addDesktop` and `removeDesktop` throw. */
   desktopsFail?: string[]
   /** Uuid of the Display whose current Desktop gets every new window, as a browser does; default the focused one. */
@@ -161,6 +163,11 @@ export class FakeDesk implements DeskDriver {
       return
     }
     throw new Error(`fake: window ${windowId} is not on a current Desktop`)
+  }
+
+  async fitToDisplay(windowId: number, uuid: string): Promise<void> {
+    this.calls.push(`fit ${windowId} ${uuid}`)
+    if (this.opts.fitFails) throw new Error('the window is not on a Desktop shown now')
   }
 
   async addDesktop(uuid: string): Promise<void> {

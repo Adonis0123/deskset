@@ -24,6 +24,26 @@ const MISSION_CONTROL_SETTLE_MS = 1500
 /** How long Mission Control may take to add or remove a Desktop (ADR-0003). */
 const DESKTOPS_TIMEOUT_MS = 4000
 
+/** How often clearing a Dock assignment is tried: right after a move the Dock menu sometimes does not open. */
+const CLEAR_TRIES = 3
+
+/**
+ * Sets a Dock assignment back to None with `assign(0)`, trying again while the Dock menu did not open
+ * (`no-menu`). Returns the last answer, or the error text when `assign` threw.
+ */
+export async function clearAssignment(
+  assign: (n: number) => Promise<string>,
+  wait: (ms: number) => Promise<unknown> = sleep,
+): Promise<string> {
+  let answer = ''
+  for (let i = 0; i < CLEAR_TRIES; i++) {
+    if (i > 0) await wait(500)
+    answer = await assign(0).catch((err: unknown) => String(err))
+    if (answer !== 'no-menu') break
+  }
+  return answer
+}
+
 /** What deskset.lua's `spacesBar` answers, as the reason a Desktop was not added or removed. */
 export function spacesBarError(answer: string): string {
   switch (answer) {
@@ -225,13 +245,15 @@ export function createDriver(env: Env): DeskDriver {
         // A failed read counts as not arrived; the assignment is cleared below either way.
       }
       // Always cleared: the assignment would move the app's future windows too.
-      const cleared = await assign(0).catch((err: unknown) => String(err))
+      const cleared = await clearAssignment(assign)
       if (cleared !== 'ok')
         throw new Error(
           `could not clear the Dock assignment (${cleared}); set the app's Dock menu Options > Assign To back to None`,
         )
       if (!arrived) throw new Error('the window did not arrive')
     },
+    fitToDisplay: (id, uuid) =>
+      expect(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fit the window to its Display'),
     bringToDisplay: (id, uuid) =>
       expect(`return deskset.toScreen(${Number(id)}, ${luaString(uuid)})`, 'bring the window to its Display'),
     async addDesktop(uuid) {

@@ -86,6 +86,12 @@ export interface DeskDriver {
    * has a Dock assignment of its own, has no Dock icon, or the window did not arrive.
    */
   moveWindow(windowId: number, app: string, uuid: string): Promise<void>
+  /**
+   * Fills the Display `uuid` with a window the Dock just moved there from another Display. The Dock does not tell the
+   * app, whose frame still names the old Display: the window overflows a smaller Display, and can slide back to the
+   * Desktop shown at the next switch. Setting the frame once makes the app and the Display agree.
+   */
+  fitToDisplay(windowId: number, uuid: string): Promise<void>
   /** Adds one Desktop after the Display's last in Mission Control and waits until it is there (ADR-0003). */
   addDesktop(uuid: string): Promise<void>
   /**

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { UserError } from '../core/errors.ts'
 import { readDesk } from './desk-read.ts'
-import { lastProfile, openArgs, safari } from './driver.ts'
+import { clearAssignment, lastProfile, openArgs, safari } from './driver.ts'
 import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
 import { nativeBinary, runFile } from './native.ts'
@@ -91,6 +91,33 @@ describe('lastProfile', () => {
       undefined,
     )
     assert.equal(lastProfile('com.google.Chrome', '/h', state('{"profile":{"last_used":"../x"}}')), undefined)
+  })
+})
+
+describe('clearAssignment', () => {
+  const answers = (...list: string[]) => {
+    const asked: number[] = []
+    return { asked, assign: async (n: number) => (asked.push(n), list.shift() ?? 'ok') }
+  }
+  const noWait = async () => {}
+
+  it('tries again while the Dock menu did not open, then answers ok', async () => {
+    const a = answers('no-menu', 'ok')
+    assert.equal(await clearAssignment(a.assign, noWait), 'ok')
+    assert.deepEqual(a.asked, [0, 0])
+  })
+
+  it('gives up after three tries and passes other answers and errors through at once', async () => {
+    const stuck = answers('no-menu', 'no-menu', 'no-menu', 'ok')
+    assert.equal(await clearAssignment(stuck.assign, noWait), 'no-menu')
+    assert.equal(stuck.asked.length, 3)
+    const shape = answers('menu-shape')
+    assert.equal(await clearAssignment(shape.assign, noWait), 'menu-shape')
+    assert.equal(shape.asked.length, 1)
+    const failing = async () => {
+      throw new Error('hs timed out')
+    }
+    assert.match(await clearAssignment(failing, noWait), /hs timed out/)
   })
 })
 
