@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { UserError } from '../core/errors.ts'
+import type { DeskState } from '../core/types.ts'
+import { fakeClock, win } from '../testing/fake-desk.ts'
 import { readDesk } from './desk-read.ts'
-import { clearAssignment, lastProfile, openArgs, safari } from './driver.ts'
+import { createDriver, lastProfile, openArgs, safari } from './driver.ts'
 import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
 import { nativeBinary, runFile } from './native.ts'
@@ -94,30 +96,83 @@ describe('lastProfile', () => {
   })
 })
 
-describe('clearAssignment', () => {
-  const answers = (...list: string[]) => {
-    const asked: number[] = []
-    return { asked, assign: async (n: number) => (asked.push(n), list.shift() ?? 'ok') }
+describe('moveWindow', () => {
+  const NOTION = 'notion.id'
+  /**
+   * A driver over two Displays, A and B (Mission Control numbers 1 and 2), with window 2 of Notion on `from`. `hs`
+   * records each call as `assign <n>` or `fit <uuid>`; the Dock moves the window when assigned unless it `stays`.
+   */
+  function setup(
+    from: 'A' | 'B',
+    o: { stays?: boolean; answer?: (call: string) => string | undefined } = {},
+  ) {
+    const calls: string[] = []
+    let where = from
+    const read = async (): Promise<DeskState> => ({
+      displays: (['A', 'B'] as const).map((uuid, i) => ({
+        uuid,
+        name: uuid,
+        builtIn: i === 0,
+        currentSpaceId: i + 1,
+        desktops: [{ spaceId: i + 1, windows: where === uuid ? [win(2, NOTION)] : [] }],
+      })),
+    })
+    const hs = async (lua: string) => {
+      const [, fn, args] = lua.match(/deskset\.(\w+)\((.*)\)/)!
+      const call =
+        fn === 'assign' ? `assign ${args!.split(', ')[1]}` : `${fn} ${JSON.parse(args!.split(', ')[1]!)}`
+      calls.push(call)
+      const answer = o.answer?.(call) ?? 'ok'
+      const n = Number(call.split(' ')[1])
+      if (fn === 'assign' && n > 0 && answer === 'ok' && !o.stays) where = n === 1 ? 'A' : 'B'
+      return answer
+    }
+    return { calls, driver: createDriver({}, { hs, read, clock: fakeClock() }) }
   }
-  const noWait = async () => {}
 
-  it('tries again while the Dock menu did not open, then answers ok', async () => {
-    const a = answers('no-menu', 'ok')
-    assert.equal(await clearAssignment(a.assign, noWait), 'ok')
-    assert.deepEqual(a.asked, [0, 0])
+  it('assigns the app to the Display, waits for the window, clears the assignment and fits nothing on the same Display', async () => {
+    const { calls, driver } = setup('A')
+    assert.equal(await driver.moveWindow(2, NOTION, 'A'), undefined)
+    assert.deepEqual(calls, ['assign 1', 'assign 0'])
   })
 
-  it('gives up after three tries and passes other answers and errors through at once', async () => {
-    const stuck = answers('no-menu', 'no-menu', 'no-menu', 'ok')
-    assert.equal(await clearAssignment(stuck.assign, noWait), 'no-menu')
-    assert.equal(stuck.asked.length, 3)
-    const shape = answers('menu-shape')
-    assert.equal(await clearAssignment(shape.assign, noWait), 'menu-shape')
-    assert.equal(shape.asked.length, 1)
-    const failing = async () => {
-      throw new Error('hs timed out')
-    }
-    assert.match(await clearAssignment(failing, noWait), /hs timed out/)
+  it('fits a window that came from another Display to the new one after clearing the assignment', async () => {
+    const { calls, driver } = setup('A')
+    assert.equal(await driver.moveWindow(2, NOTION, 'B'), undefined)
+    assert.deepEqual(calls, ['assign 2', 'assign 0', 'fit B'])
+  })
+
+  it('resolves with a note when the moved window could not be fitted', async () => {
+    const { driver } = setup('A', { answer: (c) => (c.startsWith('fit') ? 'no-window' : undefined) })
+    assert.match(
+      (await driver.moveWindow(2, NOTION, 'B'))!,
+      /moved, but could not fit it to this Display \(no-window\)/,
+    )
+  })
+
+  it('tries clearing again while the Dock menu did not open, and gives up after three tries', async () => {
+    let misses = 1
+    const once = setup('A', { answer: (c) => (c === 'assign 0' && misses-- > 0 ? 'no-menu' : undefined) })
+    assert.equal(await once.driver.moveWindow(2, NOTION, 'B'), undefined)
+    assert.deepEqual(once.calls, ['assign 2', 'assign 0', 'assign 0', 'fit B'])
+    const stuck = setup('A', { answer: (c) => (c === 'assign 0' ? 'no-menu' : undefined) })
+    await assert.rejects(
+      stuck.driver.moveWindow(2, NOTION, 'B'),
+      /could not clear the Dock assignment \(no-menu\)/,
+    )
+    assert.deepEqual(stuck.calls, ['assign 2', 'assign 0', 'assign 0', 'assign 0'])
+  })
+
+  it('still clears the assignment when the window does not arrive, then throws', async () => {
+    const { calls, driver } = setup('A', { stays: true })
+    await assert.rejects(driver.moveWindow(2, NOTION, 'B'), /the window did not arrive/)
+    assert.deepEqual(calls, ['assign 2', 'assign 0'])
+  })
+
+  it("leaves an assignment of the person's own alone", async () => {
+    const { calls, driver } = setup('A', { answer: (c) => (c === 'assign 2' ? 'assigned' : undefined) })
+    await assert.rejects(driver.moveWindow(2, NOTION, 'B'), /Desktop assignment of its own/)
+    assert.deepEqual(calls, ['assign 2'])
   })
 })
 

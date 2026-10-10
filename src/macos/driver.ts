@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { CHROMIUM, CHROMIUM_DATA } from '../core/browsers.ts'
 import type { Env } from '../core/paths.ts'
-import type { DeskDriver, Placement } from '../core/types.ts'
+import type { Clock, DeskDriver, DeskState, Placement } from '../core/types.ts'
 import { readDesk } from './desk-read.ts'
 import { hsEval, luaString } from './hammerspoon.ts'
 
@@ -26,23 +26,6 @@ const DESKTOPS_TIMEOUT_MS = 4000
 
 /** How often clearing a Dock assignment is tried: right after a move the Dock menu sometimes does not open. */
 const CLEAR_TRIES = 3
-
-/**
- * Sets a Dock assignment back to None with `assign(0)`, trying again while the Dock menu did not open
- * (`no-menu`). Returns the last answer, or the error text when `assign` threw.
- */
-export async function clearAssignment(
-  assign: (n: number) => Promise<string>,
-  wait: (ms: number) => Promise<unknown> = sleep,
-): Promise<string> {
-  let answer = ''
-  for (let i = 0; i < CLEAR_TRIES; i++) {
-    if (i > 0) await wait(500)
-    answer = await assign(0).catch((err: unknown) => String(err))
-    if (answer !== 'no-menu') break
-  }
-  return answer
-}
 
 /** What deskset.lua's `spacesBar` answers, as the reason a Desktop was not added or removed. */
 export function spacesBarError(answer: string): string {
@@ -151,10 +134,21 @@ export function safari(command: string, timeoutMs = OPEN_TIMEOUT_MS, osascript =
   })
 }
 
-export function createDriver(env: Env): DeskDriver {
+/** What the driver talks to; tests replace them so the driver's waits and retries run without a desk. */
+export interface DriverDeps {
+  /** Runs Lua in Hammerspoon and returns its answer (`hs -c`). */
+  hs?: (lua: string, timeoutS?: number) => Promise<string>
+  read?: () => Promise<DeskState>
+  clock?: Clock
+}
+
+export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
   const home = env.HOME || homedir()
+  const hs = deps.hs ?? ((lua: string, timeoutS?: number) => hsEval(env, lua, timeoutS))
+  const read = deps.read ?? (() => readDesk(env))
+  const clock = deps.clock ?? { now: () => Date.now(), sleep }
   const expect = async (lua: string, what: string) => {
-    const r = await hsEval(env, lua)
+    const r = await hs(lua)
     if (r !== 'ok') throw new Error(`${what}: Hammerspoon answered "${r}"`)
   }
   /**
@@ -172,42 +166,40 @@ export function createDriver(env: Env): DeskDriver {
     await open(['-a', 'Mission Control'])
     let answer = ''
     try {
-      answer = await hsEval(
-        env,
+      answer = await hs(
         `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count})`,
         10,
       )
-      if (answer === 'ok') await sleep(MISSION_CONTROL_SETTLE_MS)
+      if (answer === 'ok') await clock.sleep(MISSION_CONTROL_SETTLE_MS)
     } finally {
-      await hsEval(env, 'return deskset.closeMissionControl()').catch(() => '')
+      await hs('return deskset.closeMissionControl()').catch(() => '')
       // Let Mission Control close before the next read or key press.
-      await sleep(700)
+      await clock.sleep(700)
     }
     if (answer !== 'ok') throw new Error(spacesBarError(answer))
-    const deadline = Date.now() + DESKTOPS_TIMEOUT_MS
+    const deadline = clock.now() + DESKTOPS_TIMEOUT_MS
     for (;;) {
-      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
       if (done(d.desktops.map((desk) => desk.spaceId))) return
-      if (Date.now() >= deadline)
+      if (clock.now() >= deadline)
         throw new Error(`Mission Control did not ${op} the Desktop within ${DESKTOPS_TIMEOUT_MS / 1000} s`)
-      await sleep(250)
+      await clock.sleep(250)
     }
   }
-  const current = async (uuid: string) =>
-    (await readDesk(env)).displays.find((d) => d.uuid === uuid)?.currentSpaceId
+  const current = async (uuid: string) => (await read()).displays.find((d) => d.uuid === uuid)?.currentSpaceId
   return {
-    readState: () => readDesk(env),
+    readState: read,
     focusDisplay: (uuid) => expect(`return deskset.focusDisplay(${luaString(uuid)})`, 'focus display'),
     async step(uuid, direction) {
       const before = await current(uuid)
       await expect(`return deskset.step(${luaString(uuid)}, ${luaString(direction)})`, `Ctrl+${direction}`)
-      const deadline = Date.now() + STEP_TIMEOUT_MS
-      while (Date.now() < deadline) {
-        await sleep(100)
+      const deadline = clock.now() + STEP_TIMEOUT_MS
+      while (clock.now() < deadline) {
+        await clock.sleep(100)
         if ((await current(uuid)) !== before) {
           // Let the slide finish before anything opens, or the window can land on the Desktop being left.
-          await sleep(350)
+          await clock.sleep(350)
           return
         }
       }
@@ -225,45 +217,59 @@ export function createDriver(env: Env): DeskDriver {
     },
     maximize: (id) => expect(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
     async moveWindow(windowId, app, uuid) {
-      const state = await readDesk(env)
+      const state = await read()
       const n = state.displays.findIndex((d) => d.uuid === uuid) + 1
       if (n === 0) throw new Error('the Display was disconnected')
+      const from = state.displays.find((d) =>
+        d.desktops.some((desk) => desk.windows.some((w) => w.id === windowId)),
+      )
       const assign = (k: number) =>
-        hsEval(env, `return deskset.assign(${luaString(app)}, ${k}, ${state.displays.length})`)
+        hs(`return deskset.assign(${luaString(app)}, ${k}, ${state.displays.length})`)
       const answer = await assign(n)
       if (answer !== 'ok') throw new Error(assignError(answer))
       let arrived = false
-      const deadline = Date.now() + MOVE_TIMEOUT_MS
+      const deadline = clock.now() + MOVE_TIMEOUT_MS
       try {
-        while (!arrived && Date.now() < deadline) {
-          await sleep(200)
-          const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+        while (!arrived && clock.now() < deadline) {
+          await clock.sleep(200)
+          const d = (await read()).displays.find((x) => x.uuid === uuid)
           const here = d?.desktops.find((desk) => desk.spaceId === d.currentSpaceId)
           arrived = here?.windows.some((w) => w.id === windowId) ?? false
         }
       } catch {
         // A failed read counts as not arrived; the assignment is cleared below either way.
       }
-      // Always cleared: the assignment would move the app's future windows too.
-      const cleared = await clearAssignment(assign)
+      // Always cleared: the assignment would move the app's future windows too. Right after a move the Dock menu
+      // sometimes does not open (`no-menu`), so that is tried again.
+      let cleared = ''
+      for (let i = 0; i < CLEAR_TRIES; i++) {
+        if (i > 0) await clock.sleep(500)
+        cleared = await assign(0).catch((err: unknown) => String(err))
+        if (cleared !== 'no-menu') break
+      }
       if (cleared !== 'ok')
         throw new Error(
           `could not clear the Dock assignment (${cleared}); set the app's Dock menu Options > Assign To back to None`,
         )
       if (!arrived) throw new Error('the window did not arrive')
+      // The Dock does not tell the app, whose frame still names the old Display: the window overflows a smaller
+      // Display and can slide back at the next switch. Setting the frame once makes them agree.
+      if (from?.uuid === uuid) return undefined
+      const fit = await hs(`return deskset.fit(${Number(windowId)}, ${luaString(uuid)})`).catch(
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      )
+      return fit === 'ok' ? undefined : `moved, but could not fit it to this Display (${fit})`
     },
-    fitToDisplay: (id, uuid) =>
-      expect(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fit the window to its Display'),
     bringToDisplay: (id, uuid) =>
       expect(`return deskset.toScreen(${Number(id)}, ${luaString(uuid)})`, 'bring the window to its Display'),
     async addDesktop(uuid) {
-      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
       const before = d.desktops.length
       await spacesBar(uuid, 'add', 0, before, (ids) => ids.length > before)
     },
     async removeDesktop(uuid, spaceId) {
-      const d = (await readDesk(env)).displays.find((x) => x.uuid === uuid)
+      const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
       const index = d.desktops.findIndex((desk) => desk.spaceId === spaceId) + 1
       if (index === 0) return

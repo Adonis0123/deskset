@@ -40,7 +40,7 @@ export interface FakeDeskOptions {
   stuck?: string[]
   /** Apps whose `moveWindow` throws, as for an app with its own Dock assignment. */
   moveFails?: string[]
-  /** Whether `fitToDisplay` throws. */
+  /** Whether fitting a window `moveWindow` brought from another Display fails, so the move resolves with a note. */
   fitFails?: boolean
   /** Uuids whose `addDesktop` and `removeDesktop` throw. */
   desktopsFail?: string[]
@@ -136,7 +136,7 @@ export class FakeDesk implements DeskDriver {
   }
 
   /** Like the Dock: takes the window from wherever it is to the Display's current Desktop. */
-  async moveWindow(windowId: number, app: string, uuid: string): Promise<void> {
+  async moveWindow(windowId: number, app: string, uuid: string): Promise<string | undefined> {
     this.calls.push(`move ${windowId} ${uuid}`)
     if (this.opts.moveFails?.includes(app)) throw new Error('the app has a Dock assignment of its own')
     const to = this.display(uuid)
@@ -146,7 +146,9 @@ export class FakeDesk implements DeskDriver {
         if (i < 0) continue
         const [w] = desk.windows.splice(i, 1)
         to.desktops[to.current]?.windows.push(w!)
-        return
+        return d.uuid !== uuid && this.opts.fitFails
+          ? 'moved, but could not fit it to this Display'
+          : undefined
       }
     throw new Error(`fake: no window ${windowId}`)
   }
@@ -163,11 +165,6 @@ export class FakeDesk implements DeskDriver {
       return
     }
     throw new Error(`fake: window ${windowId} is not on a current Desktop`)
-  }
-
-  async fitToDisplay(windowId: number, uuid: string): Promise<void> {
-    this.calls.push(`fit ${windowId} ${uuid}`)
-    if (this.opts.fitFails) throw new Error('the window is not on a Desktop shown now')
   }
 
   async addDesktop(uuid: string): Promise<void> {

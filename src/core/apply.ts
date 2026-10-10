@@ -83,7 +83,7 @@ export async function apply(
             break
           }
           if (p.status === 'misplaced') {
-            desk.placements[pi] = await moveOne(driver, p, display.uuid, target, read)
+            desk.placements[pi] = await moveOne(driver, p, display.uuid)
             continue
           }
           try {
@@ -168,43 +168,29 @@ const isWork = (p: PlacementResult<ApplyStatus | 'open'>) =>
   p.status === 'open' || (p.status === 'misplaced' && p.movable === true)
 
 /**
- * Moves a `movable` Misplaced Window to the Desktop `spaceId` the Display shows now. It becomes `moved` once a read
- * finds it there; otherwise it stays `misplaced` with the reason, which is reported but is not a failure.
+ * Moves a `movable` Misplaced Window to the Desktop the Display `uuid` shows now. It becomes `moved` when the driver
+ * reports it there; otherwise it stays `misplaced` with the reason, which is reported but is not a failure.
  */
 async function moveOne(
   driver: DeskDriver,
   p: PlacementResult<ApplyStatus | 'open'>,
   uuid: string,
-  spaceId: number,
-  read: () => Promise<DeskState>,
 ): Promise<PlacementResult<ApplyStatus>> {
-  const stay = (why: string): PlacementResult<ApplyStatus> => ({
-    ...p,
-    status: 'misplaced',
-    error: `could not move ${placementLabel(p.placement)} here: ${why}; drag it here in Mission Control`,
-  })
   try {
-    await driver.moveWindow(p.windowId!, p.placement.app, uuid)
-  } catch (err) {
-    return stay(message(err))
-  }
-  const there = (await read()).displays
-    .flatMap((d) => d.desktops)
-    .find((desk) => desk.spaceId === spaceId)
-    ?.windows.some((w) => w.id === p.windowId)
-  if (!there) return stay('the window did not arrive')
-  const result: PlacementResult<ApplyStatus> = {
-    placement: p.placement,
-    status: 'moved',
-    windowId: p.windowId!,
-  }
-  if (p.foundOn?.display !== uuid)
-    try {
-      await driver.fitToDisplay(p.windowId!, uuid)
-    } catch (err) {
-      result.error = `moved, but could not fit it to this Display: ${message(err)}`
+    const note = await driver.moveWindow(p.windowId!, p.placement.app, uuid)
+    return {
+      placement: p.placement,
+      status: 'moved',
+      windowId: p.windowId!,
+      ...(note ? { error: note } : {}),
     }
-  return result
+  } catch (err) {
+    return {
+      ...p,
+      status: 'misplaced',
+      error: `could not move ${placementLabel(p.placement)} here: ${message(err)}; drag it here in Mission Control`,
+    }
+  }
 }
 
 /** Takes the Display to Desktop `index` (space id `target`); the error to report when it cannot. */

@@ -106,7 +106,7 @@ describe('apply', () => {
     assert.deepEqual(desk.notifications, [{ title: 'deskset: desk ready', body: '1 moved here.' }])
   })
 
-  it('moves a window from another Display onto the target Display and fits it to that Display', async () => {
+  it('moves a window from another Display onto the target Display', async () => {
     const a = disp('A', 1, 0)
     const b = disp('B', 2, 0, 20)
     a.desktops[0]!.windows.push(win(2, NOTION))
@@ -117,16 +117,9 @@ describe('apply', () => {
       [2],
     )
     assert.equal(desk.displays[0]!.desktops[0]!.windows.length, 0)
-    const moved = desk.calls.indexOf('move 2 B')
-    assert.ok(moved >= 0)
-    assert.equal(
-      desk.calls[moved + 1],
-      'fit 2 B',
-      'fitted right after the move, before anything else switches',
-    )
   })
 
-  it('keeps a window moved from another Display moved when it cannot be fitted, with the reason', async () => {
+  it('keeps a window moved with the note the driver gives, such as one it could not fit', async () => {
     const a = disp('A', 1, 0)
     const b = disp('B', 2, 0, 20)
     a.desktops[0]!.windows.push(win(2, NOTION))

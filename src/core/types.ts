@@ -82,16 +82,12 @@ export interface DeskDriver {
   /**
    * Moves the window `windowId` of `app` to the Desktop the Display `uuid` shows now (ADR-0002): assigns the app to
    * it in the Dock's Assign To menu, waits for the window, then sets the assignment back to None in every case.
-   * The Dock moves every window of the app, so Apply calls it only for an app with one window. Throws when the app
-   * has a Dock assignment of its own, has no Dock icon, or the window did not arrive.
+   * The Dock moves every window of the app, so Apply calls it only for an app with one window. A window that came
+   * from another Display is also fitted to this one. Resolves once the window is there, with a note when it could
+   * not be fitted; throws when the app has a Dock assignment of its own, has no Dock icon, or the window did not
+   * arrive.
    */
-  moveWindow(windowId: number, app: string, uuid: string): Promise<void>
-  /**
-   * Fills the Display `uuid` with a window the Dock just moved there from another Display. The Dock does not tell the
-   * app, whose frame still names the old Display: the window overflows a smaller Display, and can slide back to the
-   * Desktop shown at the next switch. Setting the frame once makes the app and the Display agree.
-   */
-  fitToDisplay(windowId: number, uuid: string): Promise<void>
+  moveWindow(windowId: number, app: string, uuid: string): Promise<string | undefined>
   /** Adds one Desktop after the Display's last in Mission Control and waits until it is there (ADR-0003). */
   addDesktop(uuid: string): Promise<void>
   /**
