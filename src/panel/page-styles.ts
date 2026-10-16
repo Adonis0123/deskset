@@ -7,7 +7,7 @@ import { type ResolvedTheme, resolveTheme } from './theme.ts'
 const DERIVED_COLORS = `
   --primary-border: var(--primary); --primary-hover-border: var(--primary-hover); --btn-text: var(--text);
   --btn-hover-border: var(--border-strong); --btn-hover-text: var(--text); --check: var(--primary);
-  --logo-bg: var(--text); --logo-fg: var(--bg); --logo-line: transparent;
+  --logo-bg: #f6f0e5; --logo-fg: #349c95; --logo-line: #e2d6c2;
   --focus-outline: 2px solid var(--focus); --focus-ring: none;`
 // Design tokens. A host theme (theme.ts) layers its values over these: light values after LIGHT_TOKENS, dark values after
 // DARK_TOKENS. DARK_TOKENS sets every color token again, so a host's light colors never leak into dark mode, while
