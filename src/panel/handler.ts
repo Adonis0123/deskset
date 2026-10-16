@@ -16,7 +16,7 @@ import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
-import { ICON_SVG } from './brand-mark.ts'
+import { FAVICON_SVG, ICON_SVG } from './brand-mark.ts'
 import { type HostLang, resolveLang } from './i18n.ts'
 import { pageBuild, renderPage } from './page.ts'
 import { type PanelTheme, resolveTheme } from './theme.ts'
@@ -472,14 +472,14 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme, lang }))
           return true
         }
-        // The mark, for a Portal's tab and menu and for this page's favicon (src/panel/brand-mark.ts).
+        // The mark for a Portal's menu, and its small cut for the browser tab (src/panel/brand-mark.ts).
         if (sub === '/icon.svg' || sub === '/favicon.svg') {
           res.writeHead(200, {
             'content-type': 'image/svg+xml; charset=utf-8',
             'cache-control': 'no-cache',
             'x-content-type-options': 'nosniff',
           })
-          res.end(head ? undefined : ICON_SVG)
+          res.end(head ? undefined : sub === '/icon.svg' ? ICON_SVG : FAVICON_SVG)
           return true
         }
         if (sub === '/api/health') {

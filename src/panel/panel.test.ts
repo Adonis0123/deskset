@@ -203,11 +203,16 @@ describe('panel app icons', () => {
     await withDesk(async (d) => {
       const { server, port } = await panel(d)
       try {
-        for (const path of ['/icon.svg', '/favicon.svg']) {
+        for (const [path, viewBox] of [
+          ['/icon.svg', '3 3 58 58'],
+          ['/favicon.svg', '0 0 32 32'],
+        ]) {
           const r = await fetch(`http://127.0.0.1:${port}${path}`)
           assert.equal(r.status, 200, path)
           assert.match(r.headers.get('content-type') ?? '', /^image\/svg\+xml/)
-          assert.match(await r.text(), /^<svg xmlns=[\s\S]*aria-label="deskset"[\s\S]*#f2b35e/)
+          const svg = await r.text()
+          assert.match(svg, /^<svg xmlns=[\s\S]*aria-label="deskset"[\s\S]*#f2b35e/)
+          assert.match(svg, new RegExp(`viewBox="${viewBox}"`), path)
         }
         const page = await (await fetch(`http://127.0.0.1:${port}/`)).text()
         assert.match(page, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg\?v=[0-9a-f]{10}">/)

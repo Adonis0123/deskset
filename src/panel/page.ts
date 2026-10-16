@@ -2,7 +2,7 @@
 // sideby src/panel/page.ts does it (sideby ADR-0006: the Kit starts as a copy): page-styles.ts (tokens and CSS),
 // page-script.ts (behaviour, with page-logic.ts helpers) and i18n.ts (English and Chinese text), under the CSP nonce.
 import { createHash } from 'node:crypto'
-import { ICON_SVG, MARK_SVG } from './brand-mark.ts'
+import { FAVICON_SVG, MARK_SVG } from './brand-mark.ts'
 import { type HostLang, MESSAGES } from './i18n.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
@@ -31,8 +31,8 @@ export function jsonForScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029')
 }
 
-/** The favicon link carries a hash of the mark, so a browser fetches it again when the mark changes. */
-const ICON_VERSION = createHash('sha256').update(ICON_SVG).digest('hex').slice(0, 10)
+/** The favicon link carries a hash of the small cut, so a browser fetches it again when the mark changes. */
+const ICON_VERSION = createHash('sha256').update(FAVICON_SVG).digest('hex').slice(0, 10)
 
 function attr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
