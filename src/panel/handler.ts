@@ -16,6 +16,7 @@ import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
+import { ICON_SVG } from './brand-mark.ts'
 import { type HostLang, resolveLang } from './i18n.ts'
 import { pageBuild, renderPage } from './page.ts'
 import { type PanelTheme, resolveTheme } from './theme.ts'
@@ -415,7 +416,12 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const icon = (sub: string) => /^\/api\/icon\/(.+)\.png$/.exec(sub)
   /** The methods a path answers to: GET and HEAD for the page and the reads, POST for the writes, none elsewhere. */
   const allowedMethods = (sub: string): string[] => {
-    if (['/', '/index.html', '/api/health', '/api/session', '/api/state'].includes(sub) || icon(sub))
+    if (
+      ['/', '/index.html', '/icon.svg', '/favicon.svg', '/api/health', '/api/session', '/api/state'].includes(
+        sub,
+      ) ||
+      icon(sub)
+    )
       return ['GET', 'HEAD']
     return Object.hasOwn(routes, sub) ? ['POST'] : []
   }
@@ -464,6 +470,16 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
             ].join('; '),
           })
           res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme, lang }))
+          return true
+        }
+        // The mark, for a Portal's tab and menu and for this page's favicon (src/panel/brand-mark.ts).
+        if (sub === '/icon.svg' || sub === '/favicon.svg') {
+          res.writeHead(200, {
+            'content-type': 'image/svg+xml; charset=utf-8',
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          })
+          res.end(head ? undefined : ICON_SVG)
           return true
         }
         if (sub === '/api/health') {

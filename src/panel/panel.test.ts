@@ -199,6 +199,24 @@ describe('panel build', () => {
 })
 
 describe('panel app icons', () => {
+  it('serves its mark at icon.svg and favicon.svg, and the page links the favicon with the mark version', async () => {
+    await withDesk(async (d) => {
+      const { server, port } = await panel(d)
+      try {
+        for (const path of ['/icon.svg', '/favicon.svg']) {
+          const r = await fetch(`http://127.0.0.1:${port}${path}`)
+          assert.equal(r.status, 200, path)
+          assert.match(r.headers.get('content-type') ?? '', /^image\/svg\+xml/)
+          assert.match(await r.text(), /^<svg xmlns=[\s\S]*aria-label="deskset"[\s\S]*#f2b35e/)
+        }
+        const page = await (await fetch(`http://127.0.0.1:${port}/`)).text()
+        assert.match(page, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg\?v=[0-9a-f]{10}">/)
+      } finally {
+        server.close()
+      }
+    })
+  })
+
   it('serves an installed app icon with an ETag (304 when unchanged), 404 for an unknown app, 400 for a bad id', async () => {
     await withDesk(async (d) => {
       const { server, port } = await panel(d)

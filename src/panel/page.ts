@@ -2,6 +2,7 @@
 // sideby src/panel/page.ts does it (sideby ADR-0006: the Kit starts as a copy): page-styles.ts (tokens and CSS),
 // page-script.ts (behaviour, with page-logic.ts helpers) and i18n.ts (English and Chinese text), under the CSP nonce.
 import { createHash } from 'node:crypto'
+import { ICON_SVG, MARK_SVG } from './brand-mark.ts'
 import { type HostLang, MESSAGES } from './i18n.ts'
 import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
@@ -29,6 +30,9 @@ export function jsonForScript(value: unknown): string {
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029')
 }
+
+/** The favicon link carries a hash of the mark, so a browser fetches it again when the mark changes. */
+const ICON_VERSION = createHash('sha256').update(ICON_SVG).digest('hex').slice(0, 10)
 
 function attr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
@@ -72,14 +76,14 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
 <meta name="color-scheme" content="${scheme}">
 <meta name="referrer" content="no-referrer">
 <title>deskset</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="${attr(opts.basePath)}/favicon.svg?v=${ICON_VERSION}">
 <style${nonce}>${pageStyles(theme)}</style>
 </head>
 <body${theme.header === 'bar' ? ' class="header-bar"' : ''}>
 <header class="top">
   <div class="top-in">
     <div class="brand">
-      <span class="logo" aria-hidden="true"><svg viewBox="3 3 58 58"><g stroke="#1e2a44" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"><path d="M17 48 Q15 58 22 57 Q27 57 27 50 M37 50 Q37 57 42 57 Q49 58 47 48" fill="#c98a35"/><path d="M14 37 C4 32 4 41 14 43 M50 37 C60 32 60 41 50 43" fill="#f2b35e"/><path d="M12 37 C12 27 17 23 25 23 H39 C47 23 52 27 52 37 C52 48 45 53 32 53 C19 53 12 48 12 37 Z" fill="#f2b35e"/><path d="M30 27 L34 29.31 L30 31.62" fill="none" stroke="#3f8fc4" stroke-width="2.5"/><g stroke="none"><ellipse cx="22" cy="38.5" rx="4.5" ry="6" fill="#1e2a44"/><ellipse cx="42" cy="38.5" rx="4.5" ry="6" fill="#1e2a44"/><ellipse cx="20.5" cy="36.5" rx="1.65" ry="2.1" fill="#f6f0e5"/><ellipse cx="40.5" cy="36.5" rx="1.65" ry="2.1" fill="#f6f0e5"/></g><path d="M29 46 Q32 49 35 46" fill="none" stroke-width="2.5"/><path d="M32 55 V59 M25 59 H39" fill="none"/><rect x="16" y="49" width="32" height="7" rx="2.5"/><path d="M22 52 H42" fill="none" stroke="#f6f0e5" stroke-width="2.5"/></g></svg></span>
+      <span class="logo" aria-hidden="true">${MARK_SVG}</span>
       <div>
         <h1>deskset</h1>
         <p class="tagline" data-i18n="top.tagline">Your Desktops and the apps on each.</p>
