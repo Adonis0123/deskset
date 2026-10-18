@@ -4,7 +4,9 @@
 import {
   appHue,
   arrangementMap,
+  askFacts,
   autoRefresh,
+  canAskAi,
   desktopCount,
   diffKind,
   displayRows,
@@ -12,6 +14,7 @@ import {
   pickLang,
   placementDetail,
   placementName,
+  postAsk,
   shouldReload,
   snapshotMode,
   sortFindings,
@@ -24,7 +27,9 @@ import {
 export const LOGIC_FUNCTIONS = [
   appHue,
   arrangementMap,
+  askFacts,
   autoRefresh,
+  canAskAi,
   desktopCount,
   diffKind,
   displayRows,
@@ -32,6 +37,7 @@ export const LOGIC_FUNCTIONS = [
   pickLang,
   placementDetail,
   placementName,
+  postAsk,
   shouldReload,
   snapshotMode,
   sortFindings,
@@ -321,6 +327,15 @@ const MAIN = String.raw`
   }
 
   // ---------- checks ----------
+  // Inside a Portal that passed ask: { bridge: 'postMessage' }, Findings that Fix settings cannot fix get a button
+  // that hands them to the Portal's AI Task (ADR-0004). A page on its own is its own parent.
+  const FRAMED = window.parent !== window
+  function askButton(f) {
+    if (!canAskAi(BOOT.ask, FRAMED, f)) return null
+    const labels = { code: t('ask.code'), level: t('ask.level'), message: t('ask.message'), fix: t('ask.fix') }
+    return h('div', { class: 'finding-ask' },
+      h('button', { class: 'btn btn-sm ask-btn', type: 'button', 'data-focus': 'ask-' + f.id, onclick: () => postAsk(BOOT.ask, askFacts(f, labels), window) }, t('doc.askAi')))
+  }
   function findingRow(f) {
     const lvl = f.level === 'fail' ? 'fail' : f.level === 'warn' ? 'warn' : 'ok'
     return h('li', { class: 'finding lvl-' + lvl },
@@ -328,7 +343,8 @@ const MAIN = String.raw`
       h('div', { class: 'finding-body' },
         h('div', null, h('span', { class: 'sr-only' }, t('lvl.' + lvl) + ': '), f.message),
         f.fix && f.level !== 'ok' ? h('div', { class: 'finding-fix' }, h('b', null, t('doc.fixLabel') + ' '), f.fix) : null,
-        h('div', { class: 'finding-id' }, f.id)))
+        h('div', { class: 'finding-id' }, f.id),
+        askButton(f)))
   }
   function renderChecks() {
     const status = $('checks-status')

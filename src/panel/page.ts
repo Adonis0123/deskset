@@ -8,6 +8,11 @@ import { PAGE_SCRIPT } from './page-script.ts'
 import { pageStyles } from './page-styles.ts'
 import { type ResolvedTheme, resolveTheme } from './theme.ts'
 
+/** The Portal's AI Task bridge, the `ask` option of createPanelHandler (ADR-0004). */
+export interface PanelAsk {
+  bridge: 'postMessage'
+}
+
 export interface PageOptions {
   basePath: string
   token: string
@@ -19,6 +24,8 @@ export interface PageOptions {
   theme?: ResolvedTheme
   /** The host's language; `en` or `zh` fixes the page's language and hides its switch. `auto` when absent. */
   lang?: HostLang
+  /** The Portal's AI Task bridge (ADR-0004); the page shows "Let AI fix it" buttons only with it, inside a frame. */
+  ask?: PanelAsk
 }
 
 /** JSON that is safe inside a `<script>` element: no `</script>`, `<!--` or line separators survive. */
@@ -67,6 +74,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
     readOnly: Boolean(opts.readOnly),
     colorScheme: theme.colorScheme,
     lang: opts.lang ?? 'auto',
+    ask: opts.ask ? { bridge: opts.ask.bridge } : null,
   })
   return `<!doctype html>
 <html lang="${opts.lang === 'zh' ? 'zh-CN' : 'en'}">

@@ -249,6 +249,7 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .finding-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
 .finding-fix { color: var(--muted); font-size: var(--small); }
 .finding-id { color: var(--faint); font-size: 11.5px; font-family: var(--mono); }
+.finding-ask { margin-top: 4px; }
 .more-findings { margin-top: 10px; }
 
 /* Dialog */

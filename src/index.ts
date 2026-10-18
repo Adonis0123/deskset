@@ -4,6 +4,7 @@ export {
   type ApplyResponse,
   createPanelHandler,
   type FixResponse,
+  type PanelAsk,
   type PanelHandler,
   type PanelHandlerOptions,
   type PanelState,

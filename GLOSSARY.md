@@ -33,3 +33,9 @@ _Avoid_: capture, export, save
 **Misplaced Window**:
 A window that matches a Placement but sits on another Desktop. Apply moves it when its app has only this one window (ADR-0002); otherwise it reports it and leaves it where it is.
 _Avoid_: stray window, wrong window
+
+## Panel
+
+**AI Task**:
+A task the Panel hands to the Local Tools Portal, which starts the person's own AI coding CLI on it with the deskset Skill. The Panel offers one, *Let AI fix it*, next to each Doctor Finding that Fix settings cannot fix, and only inside a Portal that asked for it (ADR-0004).
+_Avoid_: Ask AI, AI chat, assistant

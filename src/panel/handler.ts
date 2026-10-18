@@ -18,7 +18,10 @@ import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime } from '../runtime.ts'
 import { FAVICON_SVG, ICON_SVG } from './brand-mark.ts'
 import { type HostLang, resolveLang } from './i18n.ts'
-import { pageBuild, renderPage } from './page.ts'
+import { type PanelAsk, pageBuild, renderPage } from './page.ts'
+
+export type { PanelAsk }
+
 import { type PanelTheme, resolveTheme } from './theme.ts'
 
 export const MAX_BODY_BYTES = 64 * 1024
@@ -67,6 +70,29 @@ export interface PanelHandlerOptions {
    * other value throws a TypeError. Being a creation option, it changes only when the Portal creates the handler again.
    */
   lang?: HostLang
+  /**
+   * How the page hands an AI Task to the Portal around it (ADR-0004). With `{ bridge: 'postMessage' }`, and only while
+   * the page sits in a frame, each Doctor Finding that Fix settings cannot fix gets a "Let AI fix it" button that posts
+   * the Finding to the parent page. Absent: no button. Checked when the handler is created: any other value throws a
+   * TypeError.
+   */
+  ask?: PanelAsk
+}
+
+/** Checks the handler's `ask` option; absent stays absent. */
+export function resolveAsk(value: unknown): PanelAsk | undefined {
+  if (value === undefined) return undefined
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    (value as { bridge?: unknown }).bridge !== 'postMessage' ||
+    Object.keys(value).length !== 1
+  )
+    throw new TypeError(
+      `panel ask must be { bridge: "postMessage" } or left out, not ${JSON.stringify(value)}`,
+    )
+  return { bridge: 'postMessage' }
 }
 
 export type PanelHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<boolean>) & {
@@ -319,6 +345,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const version = opts.version ?? PANEL_VERSION
   const theme = resolveTheme(opts.theme)
   const lang = resolveLang(opts.lang)
+  const ask = resolveAsk(opts.ask)
   const token = randomBytes(32).toString('base64url')
   const serial = writeQueue()
   const runtime = opts.runtime
@@ -469,7 +496,9 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
               "frame-ancestors 'self'",
             ].join('; '),
           })
-          res.end(head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme, lang }))
+          res.end(
+            head ? undefined : renderPage({ basePath, token, nonce, version, readOnly, theme, lang, ask }),
+          )
           return true
         }
         // The mark for a Portal's menu, and its small cut for the browser tab (src/panel/brand-mark.ts).

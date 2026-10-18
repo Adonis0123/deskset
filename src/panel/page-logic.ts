@@ -356,3 +356,66 @@ export function pickLang(host: string, saved: string, browser: string): 'en' | '
   if (saved === 'en' || saved === 'zh') return saved
   return /^zh/i.test(browser) ? 'zh' : 'en'
 }
+
+/** Labels of the facts a "Let AI fix it" button sends, in the page's language. */
+export interface AskLabels {
+  code: string
+  level: string
+  message: string
+  fix: string
+}
+
+/**
+ * Whether a Finding gets a "Let AI fix it" button (ADR-0004): only with the Portal's postMessage bridge, only inside a
+ * frame, and only for a Finding that is not `ok` and that Fix settings cannot fix (not `fixable`).
+ */
+export function canAskAi(
+  ask: { bridge?: string } | null | undefined,
+  framed: boolean,
+  f: { level: string; fixable?: boolean },
+): boolean {
+  return Boolean(ask?.bridge === 'postMessage' && framed && f.level !== 'ok' && !f.fixable)
+}
+
+/**
+ * The facts an AI Task gets about one Finding: its id, level, message and suggested fix (when it has one), one line
+ * each. Whitespace runs, line breaks included, become one space; labels are cut to 80 characters and values to 2,000
+ * (the AI Task contract's limits), ending in `…` when cut. Empty values are left out.
+ */
+export function askFacts(f: LogicFinding, labels: AskLabels): { label: string; value: string }[] {
+  const line = (s: string, max: number) => {
+    const flat = String(s).replace(/\s+/g, ' ').trim()
+    // Cutting must not leave half of a surrogate pair behind.
+    return flat.length > max ? `${flat.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : flat
+  }
+  const pairs: [string, string | undefined][] = [
+    [labels.code, f.id],
+    [labels.level, f.level],
+    [labels.message, f.message],
+    [labels.fix, f.fix],
+  ]
+  const out: { label: string; value: string }[] = []
+  for (const [label, value] of pairs) {
+    const v = value === undefined ? '' : line(value, 2000)
+    if (v) out.push({ label: line(label, 80), value: v })
+  }
+  return out
+}
+
+/**
+ * Hands an AI Task to the Portal around the page (ADR-0004): posts `{ type: 'local-tools:ask', version: 1, preset:
+ * 'fix', facts }` to the parent page, with the page's own origin as the target so no other site can read it. Posts
+ * nothing and returns false without the postMessage bridge or outside a frame (a page on its own is its own parent).
+ */
+export function postAsk(
+  ask: { bridge?: string } | null | undefined,
+  facts: { label: string; value: string }[],
+  win: {
+    parent: { postMessage(message: unknown, targetOrigin: string): void } | null
+    location: { origin: string }
+  },
+): boolean {
+  if (ask?.bridge !== 'postMessage' || !win.parent || (win.parent as unknown) === win) return false
+  win.parent.postMessage({ type: 'local-tools:ask', version: 1, preset: 'fix', facts }, win.location.origin)
+  return true
+}
