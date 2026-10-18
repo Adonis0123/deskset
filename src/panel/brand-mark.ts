@@ -1,13 +1,13 @@
-// The deskset mark: the amber buddy of the Local tools family behind a small monitor (the sideby buddies, sideby
+// The deskset mark: the amber buddy of the Local tools family (Dexi) peeking over a big monitor whose screen shows `>_` (the sideby buddies, sideby
 // ADR-0022). One source for the page header, `<basePath>/icon.svg` and `<basePath>/favicon.svg`; a Portal shows
 // the icons from those routes and never keeps a copy, so a new mark needs one edit here.
-// Drawn on a 64-unit grid; the buddy fills the square from (3, 3) to (61, 61).
+// Drawn on a 64-unit grid; the buddy fills the square from (3, 3) to (61, 61). The forehead stays bare;
+// the `>_` lives on the screen.
 
 const INK = '#1e2a44'
 const LIGHT = '#f6f0e5'
 const BODY = '#f2b35e'
 const SHADE = '#c98a35'
-const CHEVRON = '#3f8fc4'
 /** The monitor's colour when nothing sets one (the header gives it `--logo-fg`, so a theme's logoColor recolours it). */
 export const MONITOR = '#349c95'
 export const MARK_VIEWBOX = '3 3 58 58'
@@ -18,14 +18,13 @@ export function markSvgBody(monitor?: string): string {
   return (
     `<g stroke="${INK}" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round">` +
     `<path d="M17 48 Q15 58 22 57 Q27 57 27 50 M37 50 Q37 57 42 57 Q49 58 47 48" fill="${SHADE}"/>` +
-    `<path d="M14 37 C4 32 4 41 14 43 M50 37 C60 32 60 41 50 43" fill="${BODY}"/>` +
+    `<path d="M14 37 C8 36 8 39 12 40 M50 37 C56 36 56 39 52 40" fill="${BODY}"/>` +
     `<path d="M12 37 C12 27 17 23 25 23 H39 C47 23 52 27 52 37 C52 48 45 53 32 53 C19 53 12 48 12 37 Z" fill="${BODY}"/>` +
-    `<path d="M30 27 L34 29.31 L30 31.62" fill="none" stroke="${CHEVRON}" stroke-width="2.5"/>` +
-    `<g stroke="none"><ellipse cx="22" cy="38.5" rx="4.5" ry="6" fill="${INK}"/><ellipse cx="42" cy="38.5" rx="4.5" ry="6" fill="${INK}"/>` +
-    `<ellipse cx="20.5" cy="36.5" rx="1.65" ry="2.1" fill="${LIGHT}"/><ellipse cx="40.5" cy="36.5" rx="1.65" ry="2.1" fill="${LIGHT}"/></g>` +
-    `<path d="M29 46 Q32 49 35 46" fill="none" stroke-width="2.5"/>` +
-    `<path d="M32 55 V59 M25 59 H39" fill="none"/><rect x="16" y="49" width="32" height="7" rx="2.5"${screen}/>` +
-    `<path d="M22 52 H42" fill="none" stroke="${LIGHT}" stroke-width="2.5"/></g>`
+    `<g stroke="none"><ellipse cx="22" cy="32" rx="4" ry="5" fill="${INK}"/><ellipse cx="42" cy="32" rx="4" ry="5" fill="${INK}"/>` +
+    `<ellipse cx="20.8" cy="30.4" rx="1.5" ry="1.8" fill="${LIGHT}"/><ellipse cx="40.8" cy="30.4" rx="1.5" ry="1.8" fill="${LIGHT}"/></g>` +
+    `<path d="M32 55 V59 M24 59 H40" fill="none"/><rect x="8" y="38" width="48" height="18" rx="3"${screen}/>` +
+    `<path d="M16 43 L21 46 L16 49" fill="none" stroke="${LIGHT}" stroke-width="2.5"/><path d="M24 50 H31" fill="none" stroke="${LIGHT}" stroke-width="2.5"/>` +
+    `<path d="M16 38 Q16 35 19 35 Q21 35 21 38 M43 38 Q43 35 45 35 Q48 35 48 38" fill="${BODY}"/></g>`
   )
 }
 
@@ -36,17 +35,17 @@ export const MARK_SVG = `<svg viewBox="${MARK_VIEWBOX}">${markSvgBody()}</svg>`
 export const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${MARK_VIEWBOX}" role="img" aria-label="deskset">${markSvgBody(MONITOR)}</svg>`
 
 /**
- * `<basePath>/favicon.svg`: the small cut for a 16 pt browser tab, redrawn rather than scaled down, by the same rules
- * as the Local tools Portal's tab icons: on a 32 grid the head fills the width; arms, feet, `>` and mouth are dropped;
- * the eyes are larger; the outline is 2 units (about 6% of the canvas); the monitor keeps its screen line and stand.
+ * `<basePath>/favicon.svg`: the small cut for a 16 pt browser tab, by the same rules as the Local tools Portal's tab
+ * icons: the head, eyes, peeking hands and monitor of the mark at half size on a 32 grid, nudged up one unit; arms,
+ * feet and the stand are dropped. The screen keeps `>_`, the forehead stays bare.
  */
 export const FAVICON_SVG =
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="deskset">` +
-  `<g stroke-linecap="round" stroke-linejoin="round">` +
-  `<g transform="translate(-7.2 -15.075) scale(0.725)">` +
-  `<path d="M12 37 C12 27 17 23 25 23 H39 C47 23 52 27 52 37 C52 48 45 53 32 53 C19 53 12 48 12 37 Z" fill="${BODY}" stroke="${INK}" stroke-width="2.759"/>` +
-  `<ellipse cx="22.5" cy="38" rx="5.5" ry="7" fill="${INK}"/><ellipse cx="41.5" cy="38" rx="5.5" ry="7" fill="${INK}"/>` +
-  `<ellipse cx="20.6" cy="35.4" rx="2.1" ry="2.6" fill="${LIGHT}"/><ellipse cx="39.6" cy="35.4" rx="2.1" ry="2.6" fill="${LIGHT}"/></g>` +
-  `<rect x="4" y="20" width="24" height="8.6" rx="2" fill="${MONITOR}" stroke="${INK}" stroke-width="2"/>` +
-  `<path d="M9 24.3 H23" fill="none" stroke="${LIGHT}" stroke-width="1.8"/>` +
-  `<path d="M16 28.6 V30.6 M11.5 30.6 H20.5" fill="none" stroke="${INK}" stroke-width="2"/></g></svg>`
+  `<g transform="translate(0 -1) scale(.5)">` +
+  `<g stroke="${INK}" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round">` +
+  `<path d="M12 37 C12 27 17 23 25 23 H39 C47 23 52 27 52 37 C52 48 45 53 32 53 C19 53 12 48 12 37 Z" fill="${BODY}"/>` +
+  `<g stroke="none"><ellipse cx="22" cy="32" rx="4" ry="5" fill="${INK}"/><ellipse cx="42" cy="32" rx="4" ry="5" fill="${INK}"/>` +
+  `<ellipse cx="20.8" cy="30.4" rx="1.5" ry="1.8" fill="${LIGHT}"/><ellipse cx="40.8" cy="30.4" rx="1.5" ry="1.8" fill="${LIGHT}"/></g>` +
+  `<rect x="8" y="38" width="48" height="18" rx="3" fill="${MONITOR}"/>` +
+  `<path d="M16 43 L21 46 L16 49" fill="none" stroke="${LIGHT}" stroke-width="2.5"/><path d="M24 50 H31" fill="none" stroke="${LIGHT}" stroke-width="2.5"/>` +
+  `<path d="M16 38 Q16 35 19 35 Q21 35 21 38 M43 38 Q43 35 45 35 Q48 35 48 38" fill="${BODY}"/></g></g></svg>`
