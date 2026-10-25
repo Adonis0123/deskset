@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { win } from '../testing/fake-desk.ts'
-import { diff, snapshot } from './snapshot.ts'
+import { UserError } from './errors.ts'
+import { diff, findDisplay, forgetDisplay, mergeSnapshot, snapshot } from './snapshot.ts'
 import type { DeskState, Layout } from './types.ts'
 
 const state: DeskState = {
@@ -132,5 +133,84 @@ describe('diff labels', () => {
       displays: [{ uuid: 'A', name: 'Studio', desktops: [{ placements: [{ app: 'x', name: 'Code' }] }] }],
     }
     assert.deepEqual(diff(before, after), ['- Studio · Desktop 1: Code ~/p', '+ Studio · Desktop 1: Code'])
+  })
+})
+
+describe('mergeSnapshot', () => {
+  // The Layout knows the built-in screen and a Display that is not connected now; LG is new.
+  const old: Layout = {
+    schemaVersion: 1,
+    displays: [
+      { uuid: 'BUILTIN', name: 'Built-in Retina Display', desktops: [{ placements: [] }] },
+      {
+        uuid: 'AWAY',
+        name: 'Studio Monitor',
+        desktops: [{ placements: [{ app: 'com.microsoft.VSCode', path: '~/p' }] }],
+      },
+    ],
+    ignore: [],
+  }
+  const fresh = snapshot(state, [])
+
+  it('rewrites every connected Display and keeps the ones not connected', () => {
+    const next = mergeSnapshot(old, state, [], { kind: 'all' })
+    assert.deepEqual(
+      next.displays.map((d) => d.uuid),
+      ['BUILTIN', 'AWAY', 'LG'],
+    )
+    assert.deepEqual(next.displays[0], fresh.displays[0])
+    assert.deepEqual(next.displays[1], old.displays[1])
+  })
+
+  it('adds only the New Displays and leaves the known ones as they are', () => {
+    const next = mergeSnapshot(old, state, [], { kind: 'new' })
+    assert.deepEqual(next.displays, [old.displays[0], old.displays[1], fresh.displays[1]])
+  })
+
+  it('rewrites one Display by UUID', () => {
+    const next = mergeSnapshot(old, state, [], { kind: 'display', uuid: 'BUILTIN' })
+    assert.deepEqual(next.displays, [fresh.displays[0], old.displays[1]])
+  })
+
+  it('writes the connected Displays when there is no layout yet', () => {
+    assert.deepEqual(mergeSnapshot(undefined, state, [], { kind: 'all' }).displays, fresh.displays)
+  })
+
+  it('forgets one Display', () => {
+    assert.deepEqual(
+      forgetDisplay(old, 'AWAY').displays.map((d) => d.uuid),
+      ['BUILTIN'],
+    )
+  })
+})
+
+describe('findDisplay', () => {
+  const twins = [
+    { uuid: 'U1', name: 'Office Monitor' },
+    { uuid: 'U2', name: 'Office Monitor' },
+    { uuid: 'U3', name: 'Built-in Retina Display' },
+  ]
+
+  it('finds a Display by UUID or by its name, ignoring case', () => {
+    assert.equal(findDisplay(twins, 'u2', 'is connected').uuid, 'U2')
+    assert.equal(findDisplay(twins, 'built-in retina display', 'is connected').uuid, 'U3')
+  })
+
+  it('refuses a name two Displays share and lists their UUIDs', () => {
+    assert.throws(
+      () => findDisplay(twins, 'Office Monitor', 'is connected'),
+      (e: unknown) =>
+        e instanceof UserError && e.code === 'display-ambiguous' && /U1.*U2.*pass the UUID/.test(e.message),
+    )
+  })
+
+  it('lists the Displays it knows when nothing matches', () => {
+    assert.throws(
+      () => findDisplay(twins, 'Dell', 'is connected'),
+      (e: unknown) =>
+        e instanceof UserError &&
+        e.code === 'display-not-found' &&
+        /use one of: Office Monitor \(U1\)/.test(e.message),
+    )
   })
 })

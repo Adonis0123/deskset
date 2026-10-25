@@ -485,7 +485,18 @@ const MAIN = String.raw`
         h('h3', { title: d.uuid }, d.name),
         h('span', { class: 'chip ' + (d.connected ? 'chip-ok' : '') }, h('span', { class: 'dot' + (d.connected ? ' dot-ok' : '') }), d.connected ? t('desk.connected') : t('desk.notConnected')),
         h('span', { class: 'count' + (count.key === 'desk.countMissing' ? ' lvl-warn' : '') }, tm(count))),
-      h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))))
+      h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))),
+      d.connected || BOOT.readOnly ? null : h('div', { class: 'card-foot' },
+        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'data-focus': 'forget-' + d.uuid, disabled: Boolean(S.busy), title: t('desk.forgetHint'),
+          onclick: () => openSnapshot({ kind: 'forget', uuid: d.uuid, name: d.name }) }, t('desk.forget'))))
+  }
+  // New Displays: connected but not in the Layout. Apply leaves them alone until the person adds them (ADR-0005).
+  function newDisplayNotes() {
+    const fresh = (S.state && S.state.plan && S.state.plan.newDisplays) || []
+    return fresh.map((d) => h('div', { class: 'note note-accent new-display', role: 'status', 'data-uuid': d.uuid },
+      h('span', null, t('desk.newDisplay', { name: d.name, n: d.desktopsFound })),
+      BOOT.readOnly ? null : h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-focus': 'add-' + d.uuid, disabled: Boolean(S.busy),
+        onclick: () => openSnapshot({ kind: 'add', uuid: d.uuid, name: d.name }) }, t('desk.addDisplay'))))
   }
   // The Displays as System Settings > Displays arranges them; a click scrolls to that Display's row.
   function arrangement(displays) {
@@ -548,6 +559,7 @@ const MAIN = String.raw`
       const displays = shownDisplays()
       out = displays.length
         ? h('div', { class: 'cards' },
+          newDisplayNotes(),
           h('div', { class: 'desk-top' }, arrangement(displays), legend()),
           displayRows(displays).map((row) => {
             const el = h('div', { class: 'display-row' }, row.map((i) => displayCard(displays[i])))
@@ -609,22 +621,28 @@ const MAIN = String.raw`
   // Snapshot: preview first (never writes), then write what the viewer saw: its changes and the signature of the
   // layout it would write. If the desk moved on in between, the server answers 409 "changed" with the new preview,
   // which replaces the old one here.
-  const snap = { data: null, error: null, loading: false, writing: false, changed: false }
-  async function openSnapshot() {
+  // target: null for the whole desk, else { kind: 'add' | 'forget', uuid, name } for one Display.
+  const snap = { data: null, error: null, loading: false, writing: false, changed: false, target: null }
+  function snapRequest(extra) {
+    const t = snap.target
+    return [t && t.kind === 'forget' ? '/api/forget' : '/api/snapshot', Object.assign(t ? { display: t.uuid } : {}, extra)]
+  }
+  function snapTitle() { return snap.target ? t(snap.target.kind === 'forget' ? 'snap.forgetTitle' : 'snap.addTitle', { name: snap.target.name }) : t('snap.title') }
+  async function openSnapshot(target) {
     if (S.busy) return
-    Object.assign(snap, { data: null, error: null, loading: true, writing: false, changed: false })
+    Object.assign(snap, { data: null, error: null, loading: true, writing: false, changed: false, target: target && target.kind ? target : null })
     const seq = showDialog('snapshot')
     renderSnapshot()
     let data = null
     let error = null
-    try { data = await api('/api/snapshot', { confirm: false }) } catch (e) { error = e }
+    try { data = await api(...snapRequest({ confirm: false })) } catch (e) { error = e }
     if (seq !== dlg.seq) return
     Object.assign(snap, { data, error, loading: false })
     renderSnapshot()
   }
   function renderSnapshot() {
-    if (snap.loading) { dialogFrame(t('snap.title'), loadingBody('snap.reading'), cancelButton()); return }
-    if (!snap.data) { dialogFrame(t('snap.title'), errorBody(snap.error, openSnapshot), cancelButton(t('btn.close'))); return }
+    if (snap.loading) { dialogFrame(snapTitle(), loadingBody('snap.reading'), cancelButton()); return }
+    if (!snap.data) { dialogFrame(snapTitle(), errorBody(snap.error, () => openSnapshot(snap.target)), cancelButton(t('btn.close'))); return }
     const d = snap.data
     const mode = snapshotMode(d)
     const body = []
@@ -639,12 +657,14 @@ const MAIN = String.raw`
       body.push(h('pre', { class: 'diff' }, d.changes.map((l) => h('span', { class: diffKind(l) || null }, l))))
       if (d.previous === 'ok') body.push(h('p', { class: 'muted small' }, t('snap.keepIgnore')))
     }
-    if (mode !== 'same') body.push(h('p', { class: 'muted small' }, t(mode === 'new' ? 'snap.cliNew' : 'snap.cli')))
+    if (mode !== 'same') body.push(h('p', { class: 'muted small' }, snap.target
+      ? t(snap.target.kind === 'forget' ? 'snap.cliForget' : 'snap.cliAdd', { uuid: snap.target.uuid })
+      : t(mode === 'new' ? 'snap.cliNew' : 'snap.cli')))
     const foot = mode === 'same'
       ? [cancelButton(t('btn.close'))]
       : [cancelButton(), h('button', { id: 'snap-confirm', class: 'btn btn-primary', type: 'button', disabled: snap.writing, 'aria-busy': snap.writing ? 'true' : null, onclick: confirmSnapshot },
           snap.writing ? [spinner(), t('snap.writing')] : mode === 'new' ? t('snap.write') : t('snap.writeChanges'))]
-    dialogFrame(t('snap.title'), body, foot)
+    dialogFrame(snapTitle(), body, foot)
   }
   async function confirmSnapshot() {
     const seq = dlg.seq
@@ -653,7 +673,7 @@ const MAIN = String.raw`
     dlg.busy = true
     renderSnapshot()
     try {
-      await api('/api/snapshot', { confirm: true, changes: snap.data.changes, signature: snap.data.signature })
+      await api(...snapRequest({ confirm: true, changes: snap.data.changes, signature: snap.data.signature }))
       dlg.busy = false
       snap.writing = false
       dlg.el.close()

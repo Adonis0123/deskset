@@ -4,7 +4,7 @@ import { tildify } from '../core/paths.ts'
 import { countStatuses } from '../core/plan.ts'
 import { settingsFixes } from '../core/settings.ts'
 import type { InstallResult } from '../core/types.ts'
-import type { Runtime } from '../runtime.ts'
+import type { Runtime, SnapshotPlan } from '../runtime.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
 import { c, cErr, deskLines, doctorLines, planSummary } from './format.ts'
 
@@ -63,9 +63,33 @@ export async function cmdApply(a: ParsedArgs, ctx: Ctx): Promise<number> {
 }
 
 export async function cmdSnapshot(a: ParsedArgs, ctx: Ctx): Promise<number> {
-  noPositionals(a, 'deskset snapshot [--yes] [--json]')
+  noPositionals(a, 'deskset snapshot [--display [<name|uuid>]] [--yes] [--json]')
+  const display = a.flags.get('display')
   const rt = ctx.runtime()
-  const p = await rt.planSnapshot()
+  const p = await rt.planSnapshot(display === undefined ? {} : { display })
+  const confirm =
+    display === undefined ? '' : display === true ? ' --display' : ` --display ${quote(display)}`
+  return writeLayoutPlan(a, ctx, rt, p, `deskset snapshot${confirm} --yes`)
+}
+
+export async function cmdForget(a: ParsedArgs, ctx: Ctx): Promise<number> {
+  noPositionals(a, 'deskset forget --display <name|uuid> [--yes] [--json]')
+  const display = a.flags.get('display')
+  if (typeof display !== 'string') throw new UsageError('forget needs --display <name|uuid>')
+  const rt = ctx.runtime()
+  const p = await rt.planForget(display)
+  return writeLayoutPlan(a, ctx, rt, p, `deskset forget --display ${quote(display)} --yes`)
+}
+
+const quote = (s: string) => (/^[\w.-]+$/.test(s) ? s : `"${s.replace(/"/g, '\\"')}"`)
+
+async function writeLayoutPlan(
+  a: ParsedArgs,
+  ctx: Ctx,
+  rt: Runtime,
+  p: SnapshotPlan,
+  confirm: string,
+): Promise<number> {
   const where = tildify(p.path, rt.paths.home)
   const write = p.previous === 'missing' || (p.needsConfirm && a.flags.has('yes'))
   if (write) await rt.writeSnapshot(p)
@@ -81,7 +105,7 @@ export async function cmdSnapshot(a: ParsedArgs, ctx: Ctx): Promise<number> {
   else {
     ctx.io.out(`${write ? 'Wrote these changes to' : 'Changes to'} ${where}:`)
     for (const line of p.changes) ctx.io.out(`  ${line}`)
-    if (pending) ctx.io.out(c.cyan('\nWrite them with `deskset snapshot --yes`.'))
+    if (pending) ctx.io.out(c.cyan(`\nWrite them with \`${confirm}\`.`))
   }
   // 10: the change is shown and waits for --yes; agents ask the user before adding it.
   return pending ? 10 : 0

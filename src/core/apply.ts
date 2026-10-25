@@ -109,7 +109,11 @@ export async function apply(
   }
 
   const result = settle(displays)
-  const summary = summarize(result)
+  const known = new Set(layout.displays.map((d) => d.uuid))
+  const summary = summarize(
+    result,
+    state.displays.filter((d) => !known.has(d.uuid)).map((d) => d.name),
+  )
   try {
     await driver.notify(summary.title, summary.body)
   } catch {
@@ -361,7 +365,11 @@ function settle(displays: readonly DisplayResult<ApplyStatus | 'open'>[]): Displ
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-export function summarize(displays: readonly DisplayResult<ApplyStatus>[]): { title: string; body: string } {
+/** `newDisplays`: names of connected Displays the Layout does not name; Apply leaves them alone and says so. */
+export function summarize(
+  displays: readonly DisplayResult<ApplyStatus>[],
+  newDisplays: readonly string[] = [],
+): { title: string; body: string } {
   const n = countStatuses(displays)
   const sum = (k: 'desktopsAdded' | 'desktopsRemoved' | 'desktopsKept') =>
     displays.reduce((t, d) => t + (d[k] ?? 0), 0)
@@ -384,6 +392,8 @@ export function summarize(displays: readonly DisplayResult<ApplyStatus>[]): { ti
     n['needs-new-window'] && `${n['needs-new-window']} to open by hand (the app's windows are all in use)`,
     n['display-missing'] && `${n['display-missing']} skipped (Display not connected)`,
     n['desktop-missing'] && `${n['desktop-missing']} skipped (Desktop missing)`,
+    newDisplays.length &&
+      `${newDisplays.join(', ')} not in the layout (add with \`deskset snapshot --display\`)`,
   ].filter(Boolean)
   const trouble = (n.timeout ?? 0) + (n.failed ?? 0)
   const attention =
@@ -393,7 +403,8 @@ export function summarize(displays: readonly DisplayResult<ApplyStatus>[]): { ti
     (n.misplaced ?? 0) +
     (n['needs-new-window'] ?? 0) +
     (n['display-missing'] ?? 0) +
-    (n['desktop-missing'] ?? 0)
+    (n['desktop-missing'] ?? 0) +
+    newDisplays.length
   return {
     title: trouble
       ? 'deskset: some apps did not open'

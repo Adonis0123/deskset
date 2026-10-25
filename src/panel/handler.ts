@@ -15,7 +15,7 @@ import { tildify } from '../core/paths.ts'
 import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
 import { BUNDLE_ID } from '../macos/app-icon.ts'
-import type { Runtime } from '../runtime.ts'
+import type { Runtime, SnapshotPlan } from '../runtime.ts'
 import { FAVICON_SVG, ICON_SVG } from './brand-mark.ts'
 import { type HostLang, resolveLang } from './i18n.ts'
 import { type PanelAsk, pageBuild, renderPage } from './page.ts'
@@ -360,6 +360,48 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     return rt
   }
 
+  // The two steps every layout change takes: a preview, then a confirm that writes only the change it previewed.
+  async function layoutChange(
+    body: Record<string, unknown>,
+    planFor: (rt: Runtime) => Promise<SnapshotPlan>,
+  ): Promise<SnapshotResponse> {
+    const confirm = optBool(body, 'confirm')
+    const expected = optStrings(body, 'changes')
+    const expectedSignature = optString(body, 'signature')
+    const rt = await getRuntime()
+    const p = await planFor(rt)
+    const signature = layoutSignature(p.layout)
+    const view = (written: boolean): SnapshotResponse => ({
+      path: tildify(p.path, rt.paths.home),
+      previous: p.previous,
+      changes: p.changes,
+      signature,
+      needsConfirm: p.needsConfirm,
+      written,
+      displays: p.layout.displays.map((d) => ({
+        name: d.name,
+        desktops: d.desktops.length,
+        placements: d.desktops.reduce((n, desk) => n + desk.placements.length, 0),
+      })),
+    })
+    if (!confirm) return view(false)
+    // The viewer confirmed one preview; if the desk moved on since, show the new one instead of writing it. The
+    // changes cover an existing file; the signature also covers a first write, where there are no changes to list.
+    if (
+      (expected && JSON.stringify(expected) !== JSON.stringify(p.changes)) ||
+      (expectedSignature !== undefined && expectedSignature !== signature)
+    )
+      throw new HttpError(
+        409,
+        'the desk changed since the preview; check the new changes, then write again',
+        'changed',
+        view(false),
+      )
+    const write = p.previous === 'missing' || p.needsConfirm
+    if (write) await rt.writeSnapshot(p)
+    return view(write)
+  }
+
   // Every POST route maps to a CLI command. A read-only Panel refuses all of them, previews included.
   const routes: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
     // `deskset apply`
@@ -368,44 +410,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
       const run = await rt.apply()
       return { layoutPath: tildify(run.layoutPath, rt.paths.home), result: run.result }
     },
-    // `deskset snapshot` (preview) and `deskset snapshot --yes` (confirm). Unlike the CLI, a preview never writes,
-    // also when there is no file yet; the page shows what it would write and waits for a click.
+    // `deskset snapshot [--display <uuid>]` (preview) and the same with `--yes` (confirm). Unlike the CLI, a preview
+    // never writes, also when there is no file yet; the page shows what it would write and waits for a click.
     '/api/snapshot': async (body): Promise<SnapshotResponse> => {
-      const confirm = optBool(body, 'confirm')
-      const expected = optStrings(body, 'changes')
-      const expectedSignature = optString(body, 'signature')
-      const rt = await getRuntime()
-      const p = await rt.planSnapshot()
-      const signature = layoutSignature(p.layout)
-      const view = (written: boolean): SnapshotResponse => ({
-        path: tildify(p.path, rt.paths.home),
-        previous: p.previous,
-        changes: p.changes,
-        signature,
-        needsConfirm: p.needsConfirm,
-        written,
-        displays: p.layout.displays.map((d) => ({
-          name: d.name,
-          desktops: d.desktops.length,
-          placements: d.desktops.reduce((n, desk) => n + desk.placements.length, 0),
-        })),
-      })
-      if (!confirm) return view(false)
-      // The viewer confirmed one preview; if the desk moved on since, show the new one instead of writing it. The
-      // changes cover an existing file; the signature also covers a first write, where there are no changes to list.
-      if (
-        (expected && JSON.stringify(expected) !== JSON.stringify(p.changes)) ||
-        (expectedSignature !== undefined && expectedSignature !== signature)
-      )
-        throw new HttpError(
-          409,
-          'the desk changed since the preview; check the new changes, then write again',
-          'changed',
-          view(false),
-        )
-      const write = p.previous === 'missing' || p.needsConfirm
-      if (write) await rt.writeSnapshot(p)
-      return view(write)
+      const display = optString(body, 'display')
+      return layoutChange(body, (rt) => rt.planSnapshot(display === undefined ? {} : { display }))
+    },
+    // `deskset forget --display <uuid>` (preview) and the same with `--yes` (confirm).
+    '/api/forget': async (body): Promise<SnapshotResponse> => {
+      const display = optString(body, 'display')
+      if (display === undefined) throw new HttpError(400, '"display" is required')
+      return layoutChange(body, (rt) => rt.planForget(display))
     },
     // `deskset doctor --fix` (preview) and `deskset doctor --fix --yes` (confirm). On confirm the page sends the
     // commands its preview showed (`expected`); if the fix plan changed since, it gets the new preview (409 `changed`).

@@ -280,13 +280,96 @@ describe('snapshot', () => {
   })
 })
 
+describe('snapshot --display and forget', () => {
+  const withNew = (): FakeDisplay[] => [
+    ...displays(),
+    {
+      uuid: 'NEW',
+      name: 'Office Monitor',
+      current: 9,
+      desktops: [{ spaceId: 9, windows: [win(9, NOTION, { appName: 'Notion' })] }],
+    },
+  ]
+
+  it('keeps a Display that is not connected when the whole desk is snapshotted', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, layout)
+      const r = await deskset(home, ['snapshot', '--yes', '--json'], { driver: new FakeDesk(withNew()) })
+      assert.equal(r.code, 0)
+      const after = JSON.parse(await readFile(path, 'utf8')) as Layout
+      assert.deepEqual(
+        after.displays.map((d) => d.uuid),
+        ['A', 'GONE', 'NEW'],
+      )
+    })
+  })
+
+  it('adds only the New Displays with --display alone, and one by name with --display <name>', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, layout)
+      const desk = new FakeDesk(withNew())
+      const all = await deskset(home, ['snapshot', '--display'], { driver: desk })
+      assert.equal(all.code, 10)
+      assert.deepEqual(all.out.match(/^ {2}.*$/gm), [
+        '  + Display Office Monitor (NEW) with 1 Desktop',
+        '  + Office Monitor · Desktop 1: Notion',
+      ])
+      assert.match(all.out, /deskset snapshot --display --yes/)
+
+      const one = await deskset(home, ['snapshot', '--display', 'office monitor', '--yes', '--json'], {
+        driver: desk,
+      })
+      assert.equal(one.code, 0)
+      const after = JSON.parse(await readFile(path, 'utf8')) as Layout
+      assert.deepEqual(
+        after.displays.slice(0, 2),
+        layout.displays,
+        'the other Displays are left as they were',
+      )
+      assert.equal(after.displays[2]!.name, 'Office Monitor')
+    })
+  })
+
+  it('says which Displays exist when --display matches none', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, layout)
+      const r = await deskset(home, ['snapshot', '--display', 'Dell', '--json'], {
+        driver: new FakeDesk(withNew()),
+      })
+      assert.equal(r.code, 1)
+      assert.equal(r.json.code, 'display-not-found')
+      assert.match(r.json.error as string, /use one of: Built-in \(A\), Office Monitor \(NEW\)/)
+    })
+  })
+
+  it('forget shows the removal and exits 10, then removes the Display with --yes', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, layout)
+      const desk = new FakeDesk(displays())
+      const pending = await deskset(home, ['forget', '--display', 'Studio'], { driver: desk })
+      assert.equal(pending.code, 10)
+      assert.match(pending.out, /- Display Studio \(GONE\) with 1 Desktop/)
+      assert.match(pending.out, /deskset forget --display Studio --yes/)
+      const yes = await deskset(home, ['forget', '--display', 'Studio', '--yes'], { driver: desk })
+      assert.equal(yes.code, 0)
+      const after = JSON.parse(await readFile(path, 'utf8')) as Layout
+      assert.deepEqual(
+        after.displays.map((d) => d.uuid),
+        ['A'],
+      )
+      const usage = await deskset(home, ['forget'], { driver: desk })
+      assert.equal(usage.code, 2)
+    })
+  })
+})
+
 describe('doctor', () => {
   it('exits 1 only for fail Findings and lists them in --json', async () => {
     await withHome(async (home, path) => {
       await writeJson(path, layout)
       const r = await deskset(home, ['doctor', '--json'], { driver: new FakeDesk(displays()) })
-      assert.equal(r.code, 0, 'a missing Display is only a warning')
-      assert.equal(r.json.status, 'warn')
+      assert.equal(r.code, 0)
+      assert.equal(r.json.status, 'ok', 'a Display that is not connected is not a problem (ADR-0005)')
       assert.deepEqual(r.json.fixes, [])
       const bad = await deskset(home, ['doctor', '--json'], {
         driver: new FakeDesk(displays()),

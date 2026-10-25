@@ -35,4 +35,4 @@ Only one Apply runs at a time (CLI, Panel, hotkey and login item alike). A secon
 { "app": "com.google.Chrome", "name": "Chrome", "url": "https://github.com" }
 ```
 
-`app` is the bundle id (`osascript -e 'id of app "Name"'`). `ignore` lists bundle ids that `snapshot` leaves out (helpers such as Activity Monitor). `snapshot` keeps `ignore` but rewrites Placements, so a hand-written `url` or `path` is lost: tell the user before they confirm a snapshot.
+`app` is the bundle id (`osascript -e 'id of app "Name"'`). `ignore` lists bundle ids that `snapshot` leaves out (helpers such as Activity Monitor). `snapshot` rewrites only connected Displays and keeps the others as they are; `snapshot --display` adds only the New Displays (connected, not in the layout), `--display <name|uuid>` rewrites one; `forget --display <name|uuid>` removes one. A name two Displays share is refused; use the UUID. `snapshot` keeps `ignore` but rewrites Placements of the Displays it touches, so a hand-written `url` or `path` is lost: tell the user before they confirm a snapshot.

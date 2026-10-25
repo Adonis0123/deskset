@@ -14,8 +14,13 @@ Usage:
   deskset apply [--dry-run] [--at-login]
                                       open what is missing on its Desktop; never closes or moves
                                       anything; --dry-run is the same as status
-  deskset snapshot [--yes]            write the current desk to the layout file
-                                      (shows the changes first when the file exists)
+  deskset snapshot [--display [<name|uuid>]] [--yes]
+                                      write the connected Displays to the layout file, keeping
+                                      the ones not connected (shows the changes first when the
+                                      file exists); --display alone adds only the new Displays,
+                                      --display <name|uuid> only that one
+  deskset forget --display <name|uuid> [--yes]
+                                      remove a Display from the layout file
   deskset doctor [--fix] [--yes]      check Hammerspoon, permissions, the layout, Displays,
                                       Desktops, the Mission Control setting and the install
   deskset install [--yes]             add the hotkey (Ctrl+Opt+Cmd+D) and the login item
@@ -23,17 +28,19 @@ Usage:
   deskset ui [--port <n>]             run the panel on its own
 
 Options:
-  --json        machine-readable output (status, apply, snapshot, doctor, install, uninstall)
+  --json        machine-readable output (status, apply, snapshot, forget, doctor,
+                install, uninstall)
   -h, --help    show this help
   -v, --version show the version
 
 Layout file: $DESKSET_LAYOUT, else $XDG_CONFIG_HOME/deskset/layout.json, else ~/.config/deskset/layout.json.
 Exit codes: 0 done, 1 failed, 2 usage error, 10 a change was shown and waits for --yes.`
 
-const COMMANDS: Record<string, { flags: string[]; valued?: string[] }> = {
+const COMMANDS: Record<string, { flags: string[]; valued?: string[]; optional?: string[] }> = {
   status: { flags: ['json'] },
   apply: { flags: ['dry-run', 'at-login', 'json'] },
-  snapshot: { flags: ['yes', 'json'] },
+  snapshot: { flags: ['yes', 'json'], valued: ['display'], optional: ['display'] },
+  forget: { flags: ['yes', 'json'], valued: ['display'] },
   doctor: { flags: ['fix', 'yes', 'json'] },
   install: { flags: ['yes', 'json'] },
   uninstall: { flags: ['json'] },
@@ -85,7 +92,7 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
   const { parseArgs, UsageError } = await import('./args.ts')
   try {
     if (!spec) throw new UsageError(`unknown command "${first}"; run \`deskset --help\``)
-    const parsed = parseArgs(rest, [...spec.flags, 'help'], spec.valued ?? [])
+    const parsed = parseArgs(rest, [...spec.flags, 'help'], spec.valued ?? [], spec.optional ?? [])
     if (parsed.rest.length) throw new UsageError(`unexpected arguments after --; run \`deskset --help\``)
     if (parsed.flags.has('help')) {
       io.out(HELP)
@@ -101,6 +108,8 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
         return await cmds.cmdApply(parsed, ctx)
       case 'snapshot':
         return await cmds.cmdSnapshot(parsed, ctx)
+      case 'forget':
+        return await cmds.cmdForget(parsed, ctx)
       case 'doctor':
         return await cmds.cmdDoctor(parsed, ctx)
       case 'install':

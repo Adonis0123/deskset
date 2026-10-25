@@ -32,7 +32,8 @@ function currentDesktop(live: DeskDisplay): { currentDesktop?: number } {
  *    Otherwise it is `misplaced` when the app has an unclaimed window on another Desktop (that window is then
  *    claimed), and `movable` too when that is the app's only window on the desk; `needs-new-window` when the app has windows but all are claimed (`open` would only bring the
  *    app forward, not make a window); else `open`.
- * 4. A Display that is not connected makes its Placements `display-missing`; Desktops past the ones the Display
+ * 4. Connected Displays the Layout does not name are listed in `newDisplays` and get no Placements.
+ * 5. A Display that is not connected makes its Placements `display-missing`; Desktops past the ones the Display
  *    has make theirs `desktop-missing`.
  */
 export function plan(layout: Layout, state: { displays: DeskDisplay[] }): Plan {
@@ -113,7 +114,17 @@ export function plan(layout: Layout, state: { displays: DeskDisplay[] }): Plan {
       if (others.size) desktop.others = [...others].map(([app, name]) => ({ app, name }))
     }
   }
-  return { displays }
+  const known = new Set(layout.displays.map((d) => d.uuid))
+  const newDisplays = state.displays
+    .filter((d) => !known.has(d.uuid))
+    .map((d) => ({
+      uuid: d.uuid,
+      name: d.name,
+      builtIn: d.builtIn,
+      ...(d.frame ? { frame: d.frame } : {}),
+      desktopsFound: d.desktops.length,
+    }))
+  return { displays, newDisplays }
 }
 
 function locateAll(displays: readonly DeskDisplay[]): Located[] {

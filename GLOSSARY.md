@@ -8,6 +8,10 @@ deskset rebuilds one person's macOS desk: how many Desktops each Display has, an
 One physical screen attached to the Mac, such as the built-in screen or an external monitor.
 _Avoid_: screen, monitor
 
+**New Display**:
+A Display that is connected now but not yet in the Layout. It is known by the name macOS gives it, such as "Office Monitor".
+_Avoid_: unknown display, extra display
+
 **Desktop**:
 One Mission Control desktop (a macOS Space) on one Display, numbered from 1 per Display in Mission Control order.
 _Avoid_: space, workspace, virtual desktop

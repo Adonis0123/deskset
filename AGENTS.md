@@ -23,7 +23,7 @@ src/
 ├── core/         pure logic, no macOS calls
 │                 types.ts (Layout, DeskState, DeskDriver, probes, Plan and Apply results, Finding)
 │                 layout.ts parse/validate/read/write · paths.ts layout path · plan.ts Layout × DeskState → statuses
-│                 snapshot.ts DeskState → Layout and diff · apply.ts orchestration over DeskDriver
+│                 snapshot.ts DeskState → Layout, merge per Display (ADR-0005) and diff · apply.ts orchestration over DeskDriver
 │                 at-login.ts waits for Hammerspoon and Displays · doctor.ts Findings · settings.ts Mission Control settings
 │                 browsers.ts which Placements always get a new window
 │                 exec.ts the real CommandRunner · fs-safe.ts atomic writes · errors.ts UserError
@@ -66,7 +66,7 @@ Breaking any of these is a bug, even if tests pass.
 
 - Every `--json` output has `schemaVersion: 1`. A `--json` error is `{ schemaVersion, error, code }`; `error` stays a string. Adding a field keeps the version; removing, renaming or changing meaning bumps it and needs an ADR.
 - Every user-facing error says what to do next.
-- Exit codes: 0 done, 1 failed (Doctor: only for `fail` Findings; Apply: a Placement `timeout` or `failed`), 2 usage error, 10 a change was shown and waits for `--yes` (`snapshot` over an existing file, `doctor --fix`, `install`).
+- Exit codes: 0 done, 1 failed (Doctor: only for `fail` Findings; Apply: a Placement `timeout` or `failed`), 2 usage error, 10 a change was shown and waits for `--yes` (`snapshot` over an existing file, `forget`, `doctor --fix`, `install`).
 - The layout file is written atomically (temp file in the same directory, then rename); Snapshot keeps the old `ignore`.
 
 ## Tests

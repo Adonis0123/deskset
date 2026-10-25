@@ -184,6 +184,17 @@ export interface DisplayResult<S extends string = PlacementStatus> {
 
 export interface Plan {
   displays: DisplayResult<PlacementStatus>[]
+  /** New Displays: connected but not in the Layout. Apply leaves them alone; `snapshot --display` adds them. */
+  newDisplays: NewDisplay[]
+}
+
+export interface NewDisplay {
+  uuid: string
+  /** The name macOS gives it. */
+  name: string
+  builtIn: boolean
+  frame?: DisplayFrame
+  desktopsFound: number
 }
 
 export interface ApplyResult {

@@ -8,7 +8,7 @@ import { withApplyLock } from './core/lock.ts'
 import { type Env, type Paths, resolvePaths } from './core/paths.ts'
 import { plan } from './core/plan.ts'
 import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './core/settings.ts'
-import { diff, snapshot } from './core/snapshot.ts'
+import { diff, findDisplay, forgetDisplay, mergeSnapshot, type SnapshotScope } from './core/snapshot.ts'
 import type {
   ApplyResult,
   Clock,
@@ -65,7 +65,13 @@ export interface Runtime {
   status(): Promise<StatusResult>
   /** Throws `apply-running` while another Apply (any process) holds the lock in `paths.cacheDir`. */
   apply(opts?: { atLogin?: boolean }): Promise<ApplyRun>
-  planSnapshot(): Promise<SnapshotPlan>
+  /**
+   * `display` omitted: every connected Display; `true`: the New Displays only; a name or UUID: that connected Display.
+   * Displays that are not connected keep their Layout entry in every case (ADR-0005).
+   */
+  planSnapshot(opts?: { display?: string | true }): Promise<SnapshotPlan>
+  /** The Layout without one Display, found by name or UUID among the Layout's. Always waits for `--yes`. */
+  planForget(display: string): Promise<SnapshotPlan>
   writeSnapshot(p: SnapshotPlan): Promise<void>
   doctor(): Promise<DoctorReport>
   /** Turns off the Mission Control settings Doctor marked fixable (by Finding id) and restarts the Dock once. */
@@ -117,10 +123,17 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
       })
     },
 
-    async planSnapshot() {
+    async planSnapshot(opts = {}) {
       const before = await load()
       const ignore = before.status === 'ok' ? before.layout.ignore : []
-      const layout = snapshot(await driver.readState(), ignore)
+      const state = await driver.readState()
+      const scope: SnapshotScope =
+        opts.display === undefined
+          ? { kind: 'all' }
+          : opts.display === true
+            ? { kind: 'new' }
+            : { kind: 'display', uuid: findDisplay(state.displays, opts.display, 'is connected').uuid }
+      const layout = mergeSnapshot(before.status === 'ok' ? before.layout : undefined, state, ignore, scope)
       const changes =
         before.status === 'ok'
           ? diff(before.layout, layout)
@@ -136,6 +149,14 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
         changes,
         needsConfirm: before.status !== 'missing' && changes.length > 0,
       }
+    },
+
+    async planForget(display) {
+      const before = requireLayout(await load())
+      const spec = findDisplay(before.displays, display, 'is in the layout')
+      const layout = forgetDisplay(before, spec.uuid)
+      const changes = diff(before, layout)
+      return { path: paths.layoutFile, previous: 'ok', layout, changes, needsConfirm: changes.length > 0 }
     },
 
     writeSnapshot: (p) => writeLayout(p.path, p.layout),

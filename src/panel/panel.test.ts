@@ -390,6 +390,7 @@ describe('panel handler security', () => {
             ['/api/apply', {}],
             ['/api/snapshot', { confirm: false }],
             ['/api/snapshot', { confirm: true }],
+            ['/api/forget', { display: 'A', confirm: true }],
             ['/api/doctor/fix', { confirm: false }],
             ['/api/doctor/fix', { confirm: true }],
           ] as const) {
@@ -445,7 +446,7 @@ describe('panel API', () => {
             s.plan?.displays.map((x) => x.desktops.map((k) => k.placements.map((p) => p.status))),
             [[['ok'], ['open']], [['display-missing']]],
           )
-          assert.ok(s.doctor?.findings.some((f) => f.id === 'display.GONE' && f.level === 'warn'))
+          assert.ok(s.doctor?.findings.some((f) => f.id === 'display.GONE' && f.level === 'ok'))
           assert.equal(s.fixable, false)
           assert.ok(!JSON.stringify(s).includes(d.home), 'no absolute HOME path reaches the page')
           assert.deepEqual(d.desk.calls, [], 'reading the state changes nothing')
@@ -591,6 +592,67 @@ describe('panel API', () => {
         await close(server)
       }
     })
+  })
+
+  it('adds a New Display and forgets one that is not connected, each after a preview', async () => {
+    const start: Layout = {
+      schemaVersion: 1,
+      displays: [
+        { uuid: 'A', name: 'Built-in', desktops: [{ placements: [] }, { placements: [] }] },
+        { uuid: 'GONE', name: 'Studio Monitor', desktops: [{ placements: [{ app: NOTION }] }] },
+      ],
+      ignore: [],
+    }
+    await withDesk(
+      async (d) => {
+        d.desk.displays.push({
+          uuid: 'NEW',
+          name: 'Office Monitor',
+          builtIn: false,
+          fullScreen: [],
+          current: 0,
+          desktops: [{ spaceId: 9, windows: [] }],
+        })
+        const { server, port, good } = await panel(d)
+        try {
+          const preview = await post<SnapshotResponse>(port, '/api/snapshot', { display: 'NEW' }, good)
+          assert.deepEqual(preview.body.changes, ['+ Display Office Monitor (NEW) with 1 Desktop'])
+          assert.equal(preview.body.written, false)
+          const add = await post<SnapshotResponse>(
+            port,
+            '/api/snapshot',
+            { display: 'NEW', confirm: true, changes: preview.body.changes },
+            good,
+          )
+          assert.equal(add.body.written, true)
+          const added = JSON.parse(await readFile(d.layoutPath, 'utf8')) as Layout
+          assert.deepEqual(
+            added.displays.map((x) => x.uuid),
+            ['A', 'GONE', 'NEW'],
+          )
+          assert.deepEqual(added.displays[0], start.displays[0], 'the other Displays are left as they were')
+
+          const forget = await post<SnapshotResponse>(port, '/api/forget', { display: 'GONE' }, good)
+          assert.deepEqual(forget.body.changes, ['- Display Studio Monitor (GONE) with 1 Desktop'])
+          await post(
+            port,
+            '/api/forget',
+            { display: 'GONE', confirm: true, changes: forget.body.changes },
+            good,
+          )
+          const left = JSON.parse(await readFile(d.layoutPath, 'utf8')) as Layout
+          assert.deepEqual(
+            left.displays.map((x) => x.uuid),
+            ['A', 'NEW'],
+          )
+          const missing = await post<{ code: string }>(port, '/api/forget', {}, good)
+          assert.equal(missing.status, 400)
+        } finally {
+          await close(server)
+        }
+      },
+      { layout: start },
+    )
   })
 
   it('doctor fix: the preview shows the command and changes nothing; confirm runs it like --fix --yes', async () => {

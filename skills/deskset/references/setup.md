@@ -6,7 +6,7 @@
 |---|---|---|
 | `hammerspoon` | Hammerspoon missing, not running, `hs` cannot connect, or no Accessibility permission | install from hammerspoon.org; open it; `deskset install`; the user grants Accessibility in System Settings > Privacy & Security (you cannot) |
 | `layout` | no layout yet, or invalid | `deskset snapshot`; for invalid, the message names the field |
-| `display.<uuid>` | Display not connected, or too few or too many Desktops | connect it; `deskset apply` adds missing Desktops and removes empty extra ones |
+| `display.<uuid>` | too few or too many Desktops (`warn`); a Display that is not connected is `ok` | `deskset apply` adds missing Desktops and removes empty extra ones; `deskset forget --display` drops a monitor that is gone for good |
 | `settings.mru-spaces` | "Automatically rearrange Spaces based on most recent use" is on, so Desktop numbers drift | `deskset doctor --fix` (exits 10), then `--yes` after the user agrees; it restarts the Dock for a second |
 | `install.init-lua`, `install.launch-agent` | hotkey or login item missing or outdated | `deskset install` (exits 10), then `--yes` |
 

@@ -1,5 +1,6 @@
 // Snapshot: DeskState → Layout, and the human-readable difference between two Layouts (spec §2).
 import { BROWSERS } from './browsers.ts'
+import { UserError } from './errors.ts'
 import { placementLabel } from './plan.ts'
 import type { DeskState, DisplaySpec, Layout, Placement } from './types.ts'
 
@@ -29,6 +30,69 @@ export function snapshot(state: DeskState, ignore: readonly string[] = []): Layo
     })),
     ignore: [...ignore],
   }
+}
+
+/**
+ * Which connected Displays a Snapshot rewrites: every one, only the New Displays (connected, not in the Layout), or
+ * one Display by UUID. Displays outside the scope, and every Display that is not connected, keep their Layout entry.
+ */
+export type SnapshotScope = { kind: 'all' } | { kind: 'new' } | { kind: 'display'; uuid: string }
+
+/** The Layout after a Snapshot of `scope`: changed Displays stay in place, added ones go at the end (ADR-0005). */
+export function mergeSnapshot(
+  old: Layout | undefined,
+  state: DeskState,
+  ignore: readonly string[],
+  scope: SnapshotScope,
+): Layout {
+  const known = new Set(old?.displays.map((d) => d.uuid) ?? [])
+  const inScope = (uuid: string) =>
+    scope.kind === 'all' ? true : scope.kind === 'new' ? !known.has(uuid) : scope.uuid === uuid
+  const fresh = snapshot(state, ignore).displays.filter((d) => inScope(d.uuid))
+  const byUuid = new Map(fresh.map((d) => [d.uuid, d]))
+  const kept = (old?.displays ?? []).map((d) => byUuid.get(d.uuid) ?? d)
+  const added = fresh.filter((d) => !known.has(d.uuid))
+  return { schemaVersion: 1, displays: [...kept, ...added], ignore: [...ignore] }
+}
+
+/** Connected Displays not in the Layout. */
+export function newDisplays(layout: Layout, state: DeskState): DeskState['displays'] {
+  const known = new Set(layout.displays.map((d) => d.uuid))
+  return state.displays.filter((d) => !known.has(d.uuid))
+}
+
+/** The Layout without one Display. */
+export function forgetDisplay(layout: Layout, uuid: string): Layout {
+  return { ...layout, displays: layout.displays.filter((d) => d.uuid !== uuid) }
+}
+
+/**
+ * Finds a Display by UUID, else by the name macOS gives it (case does not matter). Two Displays of one model share a
+ * name, so a name that matches several is refused and the UUIDs are listed.
+ */
+export function findDisplay<D extends { uuid: string; name: string }>(
+  displays: readonly D[],
+  query: string,
+  where: string,
+): D {
+  const byUuid = displays.find((d) => d.uuid.toLowerCase() === query.toLowerCase())
+  if (byUuid) return byUuid
+  const named = displays.filter((d) => d.name.toLowerCase() === query.toLowerCase())
+  if (named.length === 1) return named[0]!
+  const list = (ds: readonly D[]) => ds.map((d) => `${d.name} (${d.uuid})`).join(', ')
+  if (named.length > 1)
+    throw new UserError(
+      `${named.length} Displays are called ${query}: ${list(named)}; pass the UUID instead`,
+      {
+        code: 'display-ambiguous',
+      },
+    )
+  throw new UserError(
+    displays.length
+      ? `no Display ${query} ${where}; use one of: ${list(displays)}`
+      : `no Display ${query} ${where}; run \`deskset status\` to see the Displays`,
+    { code: 'display-not-found' },
+  )
 }
 
 const key = (p: Placement) => [p.app, p.url ?? '', p.path ?? ''].join('\0')

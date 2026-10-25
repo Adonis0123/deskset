@@ -81,6 +81,19 @@ describe('apply', () => {
     assert.equal(result.summary, '1 already in place, 1 on another Desktop.')
   })
 
+  it('leaves a connected Display the layout does not name alone and says so in the notification', async () => {
+    const a = disp('A', 1, 1)
+    a.desktops[0]!.windows.push(win(1, SLACK))
+    const extra = { ...disp('NEW', 1, 1), name: 'Office Monitor' }
+    const { desk, result } = await run(layout({ A: [[{ app: SLACK }]] }), [a, extra])
+    assert.deepEqual(desk.calls, [])
+    assert.equal(
+      result.summary,
+      '1 already in place, Office Monitor not in the layout (add with `deskset snapshot --display`).',
+    )
+    assert.equal(desk.notifications[0]!.title, 'deskset: desk mostly ready')
+  })
+
   it('moves a Misplaced Window whose app has one window to its Desktop, without filling the screen', async () => {
     const a = disp('A', 3, 2)
     a.desktops[0]!.windows.push(win(2, NOTION))

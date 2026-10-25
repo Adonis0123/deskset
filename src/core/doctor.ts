@@ -63,11 +63,13 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
       for (const spec of layout.layout.displays) {
         const d = live.get(spec.uuid)
         if (!d) {
+          // Not connected is normal for a laptop moved between desks (ADR-0005): ok, not a warning.
+          const n = spec.desktops.length
           findings.push({
-            level: 'warn',
+            level: 'ok',
             id: `display.${spec.uuid}`,
-            message: `Display ${spec.name} (${spec.uuid}) is not connected; Apply skips its Placements`,
-            fix: 'connect the Display, or remove it from the layout',
+            message: `Display ${spec.name} is not connected; its ${n} Desktop${n === 1 ? '' : 's'} wait in the layout until it is`,
+            fix: `if it is gone for good, run \`deskset forget --display ${spec.uuid}\` to remove it from the layout`,
           })
           continue
         }
@@ -94,6 +96,14 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
             message: `Display ${spec.name} is connected with ${have} Desktop${have === 1 ? '' : 's'}`,
           })
       }
+      const known = new Set(layout.layout.displays.map((d) => d.uuid))
+      for (const d of state.displays.filter((x) => !known.has(x.uuid)))
+        findings.push({
+          level: 'warn',
+          id: `display.${d.uuid}.new`,
+          message: `Display ${d.name} is connected but not in the layout; Apply leaves it alone`,
+          fix: `run \`deskset snapshot --display "${d.name}"\` to add it with its Desktops and apps, then \`--yes\` to write it`,
+        })
     }
   }
 

@@ -15,6 +15,8 @@ export function parseArgs(
   argv: readonly string[],
   known: readonly string[],
   valued: readonly string[] = [],
+  /** Valued options whose value may be left out; they are then `true`. */
+  optional: readonly string[] = [],
 ): ParsedArgs {
   const positionals: string[] = []
   const flags = new Map<string, string | true>()
@@ -25,6 +27,11 @@ export function parseArgs(
       const [name, value] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined]
       if (!known.includes(name) && !valued.includes(name)) throw new UsageError(`unknown option --${name}`)
       if (valued.includes(name)) {
+        const next = argv[i + 1]
+        if (value === undefined && optional.includes(name) && (next === undefined || next.startsWith('-'))) {
+          flags.set(name, true)
+          continue
+        }
         const v = value ?? argv[++i]
         if (v === undefined) throw new UsageError(`--${name} needs a value`)
         flags.set(name, v)

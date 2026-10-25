@@ -231,6 +231,8 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .note { background: var(--surface-2); border-radius: calc(var(--radius) - 6px); padding: 8px 11px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .note-fail { background: var(--fail-soft); color: var(--fail); }
 .note-warn { background: var(--warn-soft); color: var(--warn); }
+.note-accent { background: var(--accent-soft); color: var(--accent); justify-content: space-between; }
+.card-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
 .banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 11px 14px; border-radius: calc(var(--radius) - 2px); margin-bottom: 12px; border: 1px solid var(--border); background: var(--surface); }
 .banner > div { min-width: 0; overflow-wrap: anywhere; }
 .banner-quiet { padding: 8px 14px; background: transparent; border-style: dashed; }
