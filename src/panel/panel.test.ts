@@ -945,8 +945,8 @@ describe('page', () => {
     assert.match(style, /:root \{ --primary: #e1f0fb; --radius: 10px; \}/)
     const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
     assert.ok(
-      dark.indexOf('--primary: #1BA5A0') >= 0 &&
-        dark.indexOf('--primary: #1BA5A0') < dark.indexOf('--primary: #123456'),
+      dark.indexOf('--primary: #0E8C88') >= 0 &&
+        dark.indexOf('--primary: #0E8C88') < dark.indexOf('--primary: #123456'),
     )
     const html = renderPage({
       basePath: '',
