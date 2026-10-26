@@ -944,7 +944,10 @@ describe('page', () => {
     )
     assert.match(style, /:root \{ --primary: #e1f0fb; --radius: 10px; \}/)
     const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
-    assert.ok(dark.indexOf('--primary: #5b54e8') < dark.indexOf('--primary: #123456'))
+    assert.ok(
+      dark.indexOf('--primary: #1BA5A0') >= 0 &&
+        dark.indexOf('--primary: #1BA5A0') < dark.indexOf('--primary: #123456'),
+    )
     const html = renderPage({
       basePath: '',
       token: 't',
@@ -986,9 +989,12 @@ function runPage(html: string, opts: { saved?: Record<string, string>; browser: 
   const langSwitch = { hidden: false, title: '', setAttribute: () => {} }
   const option = (code: string) => {
     const el = {
-      pressed: '',
-      setAttribute: (k: string, v: string) => {
-        if (k === 'aria-pressed') el.pressed = v
+      current: false,
+      setAttribute: (k: string) => {
+        if (k === 'aria-current') el.current = true
+      },
+      removeAttribute: (k: string) => {
+        if (k === 'aria-current') el.current = false
       },
       addEventListener: (type: string, fn: () => void) => {
         if (type === 'click') listeners[code] = fn
@@ -1031,7 +1037,7 @@ function runPage(html: string, opts: { saved?: Record<string, string>; browser: 
     clearTimeout: () => {},
   })
   /** Which side of the switch is marked as the language in use. */
-  const marked = () => (en.pressed === 'true' ? 'en' : zh.pressed === 'true' ? 'zh' : '')
+  const marked = () => (en.current ? 'en' : zh.current ? 'zh' : '')
   return { langSwitch, marked, root, store, click: (code: 'en' | 'zh') => listeners[code]?.() }
 }
 

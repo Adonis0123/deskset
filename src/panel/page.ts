@@ -45,7 +45,7 @@ function attr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }
 
-const SKELETON_CARD = '<span class="sk sk-card"></span>'
+const SKELETON_CARD = '<span class="ui-skeleton ui-skeleton-rect sk-card" aria-hidden="true"></span>'
 
 let build: string | undefined
 
@@ -99,9 +99,9 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
     </div>
     <div class="top-actions">
       <span id="updated" class="muted small">Loading…</span>
-      <span id="lang" class="lang-switch" role="group"><button id="lang-en" type="button" lang="en">EN</button><button id="lang-zh" type="button" lang="zh-CN">中文</button></span>
-      <button id="theme" class="icon-btn" type="button" hidden></button>
-      <button id="refresh" class="btn" type="button" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span class="hide-sm" data-i18n="top.refresh">Refresh</span></button>
+      <span id="lang" class="ui-lang" role="group" aria-label="Language"><button id="lang-en" class="ui-lang-item" type="button" lang="en">EN</button><button id="lang-zh" class="ui-lang-item" type="button" lang="zh-CN">中文</button></span>
+      <button id="theme" class="ui-btn ui-btn-outline ui-btn-icon" type="button" hidden></button>
+      <button id="refresh" class="ui-btn ui-btn-outline" type="button" aria-label="Refresh"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span class="hide-sm" data-i18n="top.refresh">Refresh</span></button>
     </div>
   </div>
 </header>
@@ -111,7 +111,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
   <div id="meta" class="meta"></div>
   <section id="checks" class="panel block" aria-labelledby="h-checks">
     <div class="section-head"><h2 id="h-checks"><span data-i18n="doc.title">Checks</span><span id="checks-status"></span></h2></div>
-    <div id="findings"><span class="sk sk-line w70"></span><span class="sk sk-line w50"></span></div>
+    <div id="findings" class="sk-lines"><span class="ui-skeleton ui-skeleton-line w70" aria-hidden="true"></span><span class="ui-skeleton ui-skeleton-line w50" aria-hidden="true"></span></div>
   </section>
   <section class="block" aria-labelledby="h-desk">
     <div class="section-head"><h2 id="h-desk" data-i18n="desk.title">Desk</h2></div>
@@ -119,7 +119,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
   </section>
   <footer class="foot muted small">deskset <span id="ver"></span> · <span data-i18n="foot.text">runs on this Mac; nothing leaves it.</span></footer>
 </main>
-<div id="toasts" class="toasts" aria-live="polite" popover="manual"></div>
+<div id="toasts" class="ui-toast-viewport" aria-live="polite" popover="manual"></div>
 <script type="application/json" id="deskset-boot">${boot}</script>
 <script type="application/json" id="deskset-i18n">${jsonForScript(MESSAGES)}</script>
 <script${nonce}>${PAGE_SCRIPT}</script>

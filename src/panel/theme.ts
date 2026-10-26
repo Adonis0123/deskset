@@ -109,64 +109,81 @@ export interface PanelTheme {
   dark?: PanelThemeTokens
 }
 
-/** Token name to the CSS custom property the page reads. */
-const THEME_TOKENS: Record<keyof PanelThemeTokens, string> = {
-  font: '--font',
-  monoFont: '--mono',
-  fontSize: '--font-size',
-  smallSize: '--small',
-  controlSize: '--control-size',
-  headingSize: '--heading-size',
-  largeSize: '--large',
-  titleSize: '--title-size',
-  titleWeight: '--title-weight',
-  headingWeight: '--heading-weight',
-  strongWeight: '--strong-weight',
-  buttonWeight: '--button-weight',
-  primaryWeight: '--primary-weight',
-  bg: '--bg',
-  surface: '--surface',
-  surfaceMuted: '--surface-2',
-  border: '--border',
-  borderStrong: '--border-strong',
-  text: '--text',
-  muted: '--muted',
-  faint: '--faint',
-  hover: '--hover',
-  active: '--active',
-  accent: '--accent',
-  accentSoft: '--accent-soft',
-  focus: '--focus',
-  primary: '--primary',
-  primaryHover: '--primary-hover',
-  primaryActive: '--primary-active',
-  onPrimary: '--on-primary',
-  primaryBorder: '--primary-border',
-  primaryHoverBorder: '--primary-hover-border',
-  buttonText: '--btn-text',
-  buttonHoverBorder: '--btn-hover-border',
-  buttonHoverText: '--btn-hover-text',
-  checkColor: '--check',
-  ok: '--ok',
-  okSoft: '--ok-soft',
-  warn: '--warn',
-  warnSoft: '--warn-soft',
-  fail: '--fail',
-  failSoft: '--fail-soft',
-  logoBg: '--logo-bg',
-  logoColor: '--logo-fg',
-  logoBorder: '--logo-line',
-  shadow: '--shadow',
-  focusOutline: '--focus-outline',
-  focusRing: '--focus-ring',
-  radius: '--radius',
-  controlRadius: '--ctl-radius',
-  chipRadius: '--chip-radius',
-  controlHeight: '--ctl-h',
-  controlHeightSmall: '--ctl-h-sm',
-  fieldHeight: '--field-h',
-  contentWidth: '--content-width',
-  gutter: '--gutter',
+/**
+ * Token name to the CSS custom properties the page reads: deskset's own type, shape and layout tokens, and for colors
+ * the shared component library's roles (one token can set several roles that mean the same thing). Tokens the shared
+ * controls have no place for (button borders and text, focus outline and ring, control sizes) are still accepted, so
+ * one theme fits both sideby and deskset, but they change nothing.
+ */
+const THEME_TOKENS: Record<keyof PanelThemeTokens, string[]> = {
+  font: ['--font'],
+  monoFont: ['--mono'],
+  fontSize: ['--font-size'],
+  smallSize: ['--small'],
+  controlSize: [],
+  headingSize: ['--heading-size'],
+  largeSize: ['--large'],
+  titleSize: ['--title-size'],
+  titleWeight: ['--title-weight'],
+  headingWeight: ['--heading-weight'],
+  strongWeight: ['--strong-weight'],
+  buttonWeight: [],
+  primaryWeight: [],
+  bg: ['--background'],
+  surface: ['--card', '--popover'],
+  surfaceMuted: ['--muted'],
+  border: ['--border'],
+  borderStrong: ['--border-strong', '--input'],
+  text: ['--foreground', '--card-foreground', '--popover-foreground'],
+  muted: ['--muted-foreground'],
+  faint: ['--subtle-foreground'],
+  hover: ['--hover'],
+  active: ['--active'],
+  accent: ['--link', '--accent-foreground'],
+  accentSoft: ['--accent', '--selected'],
+  focus: ['--ring'],
+  primary: ['--primary'],
+  primaryHover: ['--primary-hover'],
+  primaryActive: ['--primary-active'],
+  onPrimary: ['--primary-foreground'],
+  primaryBorder: [],
+  primaryHoverBorder: [],
+  buttonText: [],
+  buttonHoverBorder: [],
+  buttonHoverText: [],
+  checkColor: [],
+  ok: ['--success-text'],
+  okSoft: ['--success-soft'],
+  warn: ['--warning-text'],
+  warnSoft: ['--warning-soft'],
+  fail: ['--danger-text'],
+  failSoft: ['--danger-soft'],
+  logoBg: ['--logo-bg'],
+  logoColor: ['--logo-fg'],
+  logoBorder: ['--logo-line'],
+  shadow: ['--shadow'],
+  focusOutline: [],
+  focusRing: [],
+  radius: ['--radius'],
+  controlRadius: [],
+  chipRadius: ['--chip-radius'],
+  controlHeight: [],
+  controlHeightSmall: [],
+  fieldHeight: [],
+  contentWidth: ['--content-width'],
+  gutter: ['--gutter'],
+}
+
+/**
+ * Roles the shared library derives from others. When a host sets the role they come from, they are derived from the
+ * host's value too, so a focus halo or a pressed selection never keeps the default theme's color.
+ */
+const DERIVED: Partial<Record<keyof PanelThemeTokens, string[]>> = {
+  focus: ['--ring-halo: color-mix(in srgb, var(--ring) 30%, transparent)'],
+  accentSoft: [
+    '--accent-hover: color-mix(in srgb, var(--accent-foreground) 8%, var(--accent))',
+    '--accent-active: color-mix(in srgb, var(--accent-foreground) 14%, var(--accent))',
+  ],
 }
 
 /** A theme checked and turned into CSS declarations, ready for the page. */
@@ -224,7 +241,8 @@ function declarations(tokens: unknown, where: string): string[] {
       )
     const problem = themeValueProblem(value)
     if (problem) throw new TypeError(`panel theme: ${where}.${name} ${problem}`)
-    out.push(`${prop}: ${(value as string).trim()}`)
+    for (const p of prop) out.push(`${p}: ${(value as string).trim()}`)
+    for (const d of DERIVED[name as keyof PanelThemeTokens] ?? []) if (!out.includes(d)) out.push(d)
   }
   return out
 }

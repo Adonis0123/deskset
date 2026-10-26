@@ -143,7 +143,37 @@ const MAIN = String.raw`
     svg.append(path)
     return svg
   }
-  function spinner() { return h('span', { class: 'spin', 'aria-hidden': 'true' }) }
+  function spinner() { return h('span', { class: 'ui-spinner ui-spinner-sm', 'aria-hidden': 'true' }) }
+  // A busy button keeps its label for its width and shows the spinner over it (the shared button rules hide the rest).
+  function busySpinner() { return h('span', { class: 'ui-btn-spinner' }, spinner()) }
+  // Small 16px status icons of the shared notes and toasts.
+  const STATUS_ICONS = {
+    note: '<circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.5M8 5.25v.01"/>',
+    tip: '<circle cx="8" cy="8" r="6.25"/><path d="M5.5 8.2l1.8 1.8 3.3-3.6"/>',
+    warning: '<path d="M8 2.25l6 10.5H2z"/><path d="M8 6.75v2.5M8 11v.01"/>',
+    danger: '<path d="M5.5 1.75h5l3.75 3.75v5l-3.75 3.75h-5L1.75 10.5v-5z"/><path d="M8 4.75v3.75M8 10.75v.01"/>',
+  }
+  function statusIcon(kind, cls) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    const attrs = { class: cls, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' }
+    for (const k of Object.keys(attrs)) if (attrs[k]) svg.setAttribute(k, attrs[k])
+    svg.innerHTML = STATUS_ICONS[kind]
+    return svg
+  }
+  // A shared note (ui-note): note (blue), tip (green), warning, danger, or busy (a spinner in place of the icon).
+  // props.title goes above the content; the other props become attributes, props.class added to the note's own.
+  function note(kind, kids, props) {
+    const p = Object.assign({}, props)
+    const title = p.title
+    delete p.title
+    p.class = 'ui-note ui-note-' + (kind === 'busy' ? 'note' : kind) + (p.class ? ' ' + p.class : '')
+    return h('div', p,
+      kind === 'busy' ? h('span', { class: 'ui-spinner ui-note-icon', 'aria-hidden': 'true' }) : statusIcon(kind, 'ui-note-icon'),
+      title ? h('p', { class: 'ui-note-title' }, title) : null,
+      h('div', { class: 'ui-note-content' }, kids))
+  }
+  // A note's text with its action buttons on the right.
+  function noteRow(text, ...actions) { return h('div', { class: 'note-row' }, h('div', null, text), actions) }
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
   // ---------- focus ----------
@@ -227,10 +257,11 @@ const MAIN = String.raw`
     const old = toasts.find((x) => x.text === text || (opts.key && x.key === opts.key))
     if (old) dismiss(old)
     const item = { text, key: opts.key || null }
-    item.el = h('div', { class: 'toast toast-' + kind, role: kind === 'fail' ? 'alert' : null },
-      h('span', { class: 'toast-dot', 'aria-hidden': 'true' }),
-      h('span', { class: 'toast-text' }, text),
-      h('button', { class: 'toast-x', type: 'button', 'aria-label': t('btn.dismiss'), onclick: () => dismiss(item) }, icon('x')))
+    const variant = { ok: 'success', fail: 'danger', warn: 'warning' }[kind]
+    item.el = h('div', { class: 'ui-toast' + (variant ? ' ui-toast-' + variant : ''), role: kind === 'fail' ? 'alert' : null, 'data-toast': '' },
+      variant ? h('span', { class: 'ui-toast-icon' }, statusIcon(variant === 'success' ? 'tip' : variant, '')) : null,
+      h('div', { class: 'ui-toast-content' }, h('p', { class: 'ui-toast-title' }, text)),
+      h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon ui-toast-close', type: 'button', 'aria-label': t('btn.dismiss'), onclick: () => dismiss(item) }, icon('x')))
     item.el.addEventListener('mouseenter', () => clearTimeout(item.timer))
     item.el.addEventListener('mouseleave', () => { item.timer = setTimeout(() => dismiss(item), 2500) })
     toasts.push(item)
@@ -253,7 +284,9 @@ const MAIN = String.raw`
     $('updated').textContent = text
     const refresh = $('refresh')
     refresh.disabled = busy || Boolean(S.busy)
-    refresh.classList.toggle('is-spinning', busy)
+    const spin = refresh.querySelector('.ui-btn-spinner')
+    if (busy && !spin) refresh.append(busySpinner())
+    else if (!busy && spin) spin.remove()
     if (busy) refresh.setAttribute('aria-busy', 'true'); else refresh.removeAttribute('aria-busy')
   }
   function renderStatic() {
@@ -265,7 +298,10 @@ const MAIN = String.raw`
     lb.hidden = hostLang
     lb.setAttribute('aria-label', t('top.language'))
     lb.title = t('top.language')
-    for (const code of ['en', 'zh']) $('lang-' + code).setAttribute('aria-pressed', code === lang ? 'true' : 'false')
+    for (const code of ['en', 'zh']) {
+      if (code === lang) $('lang-' + code).setAttribute('aria-current', 'true')
+      else $('lang-' + code).removeAttribute('aria-current')
+    }
     const tb = $('theme')
     tb.hidden = BOOT.colorScheme !== 'auto'
     setKids(tb, icon(prefs.theme === 'light' ? 'sun' : prefs.theme === 'dark' ? 'moon' : 'monitor'))
@@ -286,17 +322,16 @@ const MAIN = String.raw`
   function summaryText(displays) { return summaryParts(tally(displays)).map(tm).join(', ') }
   function renderBanners() {
     const out = []
-    if (S.loadError && S.state) out.push(h('div', { class: 'banner banner-fail', role: 'alert' },
-      h('div', null, h('b', null, t('banner.loadFailed') + ' '), S.loadError.message),
-      h('button', { class: 'btn btn-sm', type: 'button', 'data-focus': 'retry-banner', onclick: () => load() }, t('btn.retry'))))
-    if (BOOT.readOnly) out.push(h('div', { class: 'banner banner-quiet' }, h('div', { class: 'muted small' }, t('banner.readOnly'))))
-    if (S.busy === 'apply') out.push(h('div', { class: 'banner banner-busy', role: 'status' }, spinner(), h('div', null, t('busy.apply'))))
+    if (S.loadError && S.state) out.push(note('danger', noteRow([h('b', null, t('banner.loadFailed') + ' '), S.loadError.message],
+      h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm', type: 'button', 'data-focus': 'retry-banner', onclick: () => load() }, t('btn.retry'))), { role: 'alert' }))
+    if (BOOT.readOnly) out.push(h('div', { class: 'quiet-line muted small' }, t('banner.readOnly')))
+    if (S.busy === 'apply') out.push(note('busy', t('busy.apply'), { role: 'status' }))
     else if (S.applied) {
       const c = tally(S.applied.result.displays)
       const bad = (c.timeout || 0) + (c.failed || 0) > 0 || !S.applied.result.returnedToStart
-      out.push(h('div', { class: 'banner ' + (bad ? 'banner-warn' : 'banner-quiet'), role: 'status' },
-        h('div', null, t('desk.applied', { at: clock(S.applied.at) }),
-          S.applied.result.returnedToStart ? null : h('div', null, h('b', null, t('desk.notReturned'))))))
+      const text = [h('div', null, t('desk.applied', { at: clock(S.applied.at) })),
+        S.applied.result.returnedToStart ? null : h('div', null, h('b', null, t('desk.notReturned')))]
+      out.push(bad ? note('warning', text, { role: 'status' }) : h('div', { class: 'quiet-line muted small', role: 'status' }, text))
     }
     setKids($('banners'), out)
   }
@@ -308,10 +343,10 @@ const MAIN = String.raw`
     const view = mainView(S.state, S.loadError, S.loading)
     const applying = S.busy === 'apply'
     setKids(box, [
-      h('button', { id: 'act-apply', class: 'btn btn-primary', type: 'button', 'data-focus': 'apply', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, onclick: runApply },
-        applying ? spinner() : icon('play'), applying ? t('act.applying') : t('act.apply')),
-      h('button', { id: 'act-snapshot', class: 'btn', type: 'button', 'data-focus': 'snapshot', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
-      S.state.fixable ? h('button', { id: 'act-fix', class: 'btn', type: 'button', 'data-focus': 'fix', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
+      h('button', { id: 'act-apply', class: 'ui-btn ui-btn-default ui-btn-lg', type: 'button', 'data-focus': 'apply', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, 'aria-label': applying ? t('act.applying') : null, onclick: runApply },
+        icon('play'), t('act.apply'), applying ? busySpinner() : null),
+      h('button', { id: 'act-snapshot', class: 'ui-btn ui-btn-outline ui-btn-lg', type: 'button', 'data-focus': 'snapshot', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
+      S.state.fixable ? h('button', { id: 'act-fix', class: 'ui-btn ui-btn-outline ui-btn-lg', type: 'button', 'data-focus': 'fix', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
     ])
   }
   function renderMeta() {
@@ -334,12 +369,12 @@ const MAIN = String.raw`
     if (!canAskAi(BOOT.ask, FRAMED, f)) return null
     const labels = { code: t('ask.code'), level: t('ask.level'), message: t('ask.message'), fix: t('ask.fix') }
     return h('div', { class: 'finding-ask' },
-      h('button', { class: 'btn btn-sm ask-btn', type: 'button', 'data-focus': 'ask-' + f.id, onclick: () => postAsk(BOOT.ask, askFacts(f, labels), window) }, t('doc.askAi')))
+      h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm ask-btn', type: 'button', 'data-focus': 'ask-' + f.id, onclick: () => postAsk(BOOT.ask, askFacts(f, labels), window) }, t('doc.askAi')))
   }
   function findingRow(f) {
     const lvl = f.level === 'fail' ? 'fail' : f.level === 'warn' ? 'warn' : 'ok'
     return h('li', { class: 'finding lvl-' + lvl },
-      h('span', { class: 'dot dot-' + lvl, 'aria-hidden': 'true' }),
+      h('span', { class: 'ui-status ui-status-' + ({ fail: 'danger', warn: 'warning', ok: 'success' }[lvl] || 'info'), 'aria-hidden': 'true' }, h('span', { class: 'ui-status-dot' })),
       h('div', { class: 'finding-body' },
         h('div', null, h('span', { class: 'sr-only' }, t('lvl.' + lvl) + ': '), f.message),
         f.fix && f.level !== 'ok' ? h('div', { class: 'finding-fix' }, h('b', null, t('doc.fixLabel') + ' '), f.fix) : null,
@@ -354,7 +389,7 @@ const MAIN = String.raw`
     }
     if (S.state.doctorError) {
       setKids(status, null)
-      setKids($('findings'), h('div', { class: 'note note-fail', role: 'alert' }, t('doc.failed', { msg: S.state.doctorError })))
+      setKids($('findings'), note('danger', t('doc.failed', { msg: S.state.doctorError }), { role: 'alert' }))
       return
     }
     const findings = sortFindings(S.state.doctor.findings)
@@ -363,13 +398,13 @@ const MAIN = String.raw`
     const fails = issues.filter((f) => f.level === 'fail').length
     const warns = issues.length - fails
     setKids(status, issues.length
-      ? [fails ? h('span', { class: 'chip chip-fail' }, tn('doc.fail', fails)) : null, warns ? h('span', { class: 'chip chip-warn' }, tn('doc.warn', warns)) : null]
-      : h('span', { class: 'chip chip-ok' }, t('doc.allOk')))
+      ? [fails ? h('span', { class: 'ui-badge ui-badge-danger' }, tn('doc.fail', fails)) : null, warns ? h('span', { class: 'ui-badge ui-badge-warning' }, tn('doc.warn', warns)) : null]
+      : h('span', { class: 'ui-badge ui-badge-success' }, t('doc.allOk')))
     const shown = S.showPassed ? issues.concat(passed) : issues
     setKids($('findings'), [
       shown.length ? h('ul', { class: 'findings' }, shown.map(findingRow)) : null,
       passed.length ? h('div', { class: issues.length || S.showPassed ? 'more-findings' : null },
-        h('button', { class: 'link-btn', type: 'button', 'data-focus': 'show-passed', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; keepFocus(renderChecks) } },
+        h('button', { class: 'ui-btn ui-btn-link', type: 'button', 'data-focus': 'show-passed', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; keepFocus(renderChecks) } },
           S.showPassed ? t('doc.hidePassed') : tn('doc.showPassed', passed.length))) : null,
     ])
   }
@@ -472,7 +507,7 @@ const MAIN = String.raw`
       screen,
       h('div', { class: 'space-cap' },
         h('b', null, t('desk.desktop', { n: desk.index })),
-        current ? h('span', { class: 'chip chip-accent' }, t('desk.current')) : null,
+        current ? h('span', { class: 'ui-badge ui-badge-accent ui-badge-sm' }, t('desk.current')) : null,
         n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null),
       spaceErrors(desk.placements))
   }
@@ -483,20 +518,19 @@ const MAIN = String.raw`
       h('div', { class: 'card-head' },
         deviceIcon(builtIn),
         h('h3', { title: d.uuid }, d.name),
-        h('span', { class: 'chip ' + (d.connected ? 'chip-ok' : '') }, h('span', { class: 'dot' + (d.connected ? ' dot-ok' : '') }), d.connected ? t('desk.connected') : t('desk.notConnected')),
+        h('span', { class: 'ui-badge' + (d.connected ? ' ui-badge-success' : '') }, h('span', { class: 'ui-badge-dot' }), d.connected ? t('desk.connected') : t('desk.notConnected')),
         h('span', { class: 'count' + (count.key === 'desk.countMissing' ? ' lvl-warn' : '') }, tm(count))),
       h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))),
       d.connected || BOOT.readOnly ? null : h('div', { class: 'card-foot' },
-        h('button', { class: 'btn btn-ghost btn-sm', type: 'button', 'data-focus': 'forget-' + d.uuid, disabled: Boolean(S.busy), title: t('desk.forgetHint'),
+        h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm', type: 'button', 'data-focus': 'forget-' + d.uuid, disabled: Boolean(S.busy), title: t('desk.forgetHint'),
           onclick: () => openSnapshot({ kind: 'forget', uuid: d.uuid, name: d.name }) }, t('desk.forget'))))
   }
   // New Displays: connected but not in the Layout. Apply leaves them alone until the person adds them (ADR-0005).
   function newDisplayNotes() {
     const fresh = (S.state && S.state.plan && S.state.plan.newDisplays) || []
-    return fresh.map((d) => h('div', { class: 'note note-accent new-display', role: 'status', 'data-uuid': d.uuid },
-      h('span', null, t('desk.newDisplay', { name: d.name, n: d.desktopsFound })),
-      BOOT.readOnly ? null : h('button', { class: 'btn btn-primary btn-sm', type: 'button', 'data-focus': 'add-' + d.uuid, disabled: Boolean(S.busy),
-        onclick: () => openSnapshot({ kind: 'add', uuid: d.uuid, name: d.name }) }, t('desk.addDisplay'))))
+    return fresh.map((d) => note('note', noteRow(t('desk.newDisplay', { name: d.name, n: d.desktopsFound }),
+      BOOT.readOnly ? null : h('button', { class: 'ui-btn ui-btn-default ui-btn-sm', type: 'button', 'data-focus': 'add-' + d.uuid, disabled: Boolean(S.busy),
+        onclick: () => openSnapshot({ kind: 'add', uuid: d.uuid, name: d.name }) }, t('desk.addDisplay'))), { class: 'new-display', role: 'status', 'data-uuid': d.uuid }))
   }
   // The Displays as System Settings > Displays arranges them; a click scrolls to that Display's row.
   function arrangement(displays) {
@@ -533,14 +567,20 @@ const MAIN = String.raw`
         item('ok', 'legend.ok'), item('accent', 'legend.open'), item('warn', 'legend.misplaced'), item('fail', 'legend.failed'),
         h('span', { class: 'legend-item' }, h('span', { class: 'legend-dock', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), t('legend.others'))))
   }
-  function stateBlock(cls, title, kids) {
-    return h('div', { class: 'empty ' + cls, role: cls === 'empty-fail' ? 'alert' : null }, h('h3', null, title), kids)
+  // A failure takes a danger note; an empty desk takes the shared empty state.
+  function failBlock(title, kids) { return note('danger', kids, { title, role: 'alert', class: 'state-note' }) }
+  function emptyBlock(title, description, action) {
+    return h('div', { class: 'ui-empty ui-empty-bordered' },
+      h('div', { class: 'ui-empty-header' }, h('h3', { class: 'ui-empty-title' }, title), h('p', { class: 'ui-empty-description' }, description)),
+      h('div', { class: 'ui-empty-content' }, action))
   }
-  function retryButton() { return h('button', { class: 'btn', type: 'button', 'data-focus': 'retry', onclick: () => load() }, t('btn.retry')) }
+  function retryButton() {
+    return h('div', { class: 'state-actions' }, h('button', { class: 'ui-btn ui-btn-outline', type: 'button', 'data-focus': 'retry', onclick: () => load() }, t('btn.retry')))
+  }
   function snapshotButton(primary) {
     return BOOT.readOnly
       ? h('p', { class: 'muted' }, t('view.emptyCli'))
-      : h('button', { class: 'btn' + (primary ? ' btn-primary' : ''), type: 'button', 'data-focus': 'view-snapshot', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
+      : h('button', { class: 'ui-btn ' + (primary ? 'ui-btn-default' : 'ui-btn-outline'), type: 'button', 'data-focus': 'view-snapshot', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
   }
   function renderDesk() {
     const box = $('desk')
@@ -548,13 +588,13 @@ const MAIN = String.raw`
     box.setAttribute('aria-busy', view === 'loading' ? 'true' : 'false')
     if (view === 'loading') return
     let out
-    if (view === 'error') out = stateBlock('empty-fail', t('view.loadFailed'), [h('p', null, S.loadError.message), retryButton()])
-    else if (view === 'empty') out = stateBlock('', t('view.emptyTitle'), [h('p', { class: 'muted' }, t('view.emptyBody')), snapshotButton(true)])
-    else if (view === 'invalid') out = stateBlock('empty-fail', t('view.invalidTitle'), [
+    if (view === 'error') out = failBlock(t('view.loadFailed'), [h('p', null, S.loadError.message), retryButton()])
+    else if (view === 'empty') out = emptyBlock(t('view.emptyTitle'), t('view.emptyBody'), snapshotButton(true))
+    else if (view === 'invalid') out = failBlock(t('view.invalidTitle'), [
       h('ul', null, (S.state.layoutErrors || []).map((e) => h('li', null, e))),
-      h('p', null, t('view.invalidBody', { path: S.state.layoutPath })), snapshotButton(false)])
-    else if (view === 'unreadable') out = stateBlock('empty-fail', t('view.unreadableTitle'), [h('p', null, S.state.layoutError || ''), retryButton()])
-    else if (view === 'desk-error') out = stateBlock('empty-fail', t('view.deskTitle'), [h('p', null, S.state.planError || ''), h('p', null, t('view.deskBody')), retryButton()])
+      h('p', null, t('view.invalidBody', { path: S.state.layoutPath })), h('div', { class: 'state-actions' }, snapshotButton(false))])
+    else if (view === 'unreadable') out = failBlock(t('view.unreadableTitle'), [h('p', null, S.state.layoutError || ''), retryButton()])
+    else if (view === 'desk-error') out = failBlock(t('view.deskTitle'), [h('p', null, S.state.planError || ''), h('p', null, t('view.deskBody')), retryButton()])
     else {
       const displays = shownDisplays()
       out = displays.length
@@ -566,7 +606,7 @@ const MAIN = String.raw`
             el.style.setProperty('--n', String(row.length))
             return el
           }))
-        : h('div', { class: 'note' }, t('desk.noDisplays'))
+        : note('note', t('desk.noDisplays'))
     }
     setKids(box, out)
   }
@@ -577,7 +617,7 @@ const MAIN = String.raw`
   const dlg = { el: null, kind: null, busy: false, seq: 0, returnKey: '' }
   function ensureDialog() {
     if (dlg.el) return dlg.el
-    dlg.el = h('dialog', { class: 'dialog', 'aria-labelledby': 'dlg-title' })
+    dlg.el = h('dialog', { class: 'ui-dialog', 'aria-labelledby': 'dlg-title' })
     dlg.el.addEventListener('cancel', (e) => { if (dlg.busy) e.preventDefault() })
     dlg.el.addEventListener('click', (e) => { if (e.target === dlg.el && !dlg.busy) dlg.el.close() })
     dlg.el.addEventListener('close', () => {
@@ -592,11 +632,10 @@ const MAIN = String.raw`
   }
   function dialogFrame(title, body, foot) {
     setKids(dlg.el, [
-      h('div', { class: 'dlg-head' },
-        h('h2', { id: 'dlg-title' }, title),
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('btn.close'), disabled: dlg.busy, onclick: () => dlg.el.close() }, icon('x'))),
-      h('div', { class: 'dlg-body' }, body),
-      foot ? h('div', { class: 'dlg-foot' }, foot) : null,
+      h('div', { class: 'ui-dialog-header' }, h('h2', { id: 'dlg-title', class: 'ui-dialog-title' }, title)),
+      h('div', { class: 'ui-dialog-body dlg-body' }, body),
+      foot ? h('div', { class: 'ui-dialog-footer' }, foot) : null,
+      h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon ui-dialog-close', type: 'button', 'aria-label': t('btn.close'), disabled: dlg.busy, onclick: () => dlg.el.close() }, icon('x')),
     ])
   }
   // Returns the tag of the request the dialog now waits for.
@@ -608,14 +647,14 @@ const MAIN = String.raw`
     return ++dlg.seq
   }
   function cancelButton(label) {
-    return h('button', { class: 'btn btn-ghost', type: 'button', disabled: dlg.busy, onclick: () => dlg.el.close() }, label || t('btn.cancel'))
+    return h('button', { class: 'ui-btn ui-btn-ghost', type: 'button', disabled: dlg.busy, onclick: () => dlg.el.close() }, label || t('btn.cancel'))
   }
   function loadingBody(key) { return h('p', { class: 'muted' }, spinner(), ' ', t(key)) }
   // A busy server (other changes still running) is a wait, not a failure.
   function errorBody(err, retry) {
     const busy = err.code === 'busy' || err.code === 'apply-running'
-    return h('div', { class: 'note ' + (busy ? 'note-warn' : 'note-fail'), role: busy ? 'status' : 'alert' }, h('span', null, err.message),
-      retry ? h('button', { class: 'btn btn-sm', type: 'button', onclick: retry }, t('btn.retry')) : null)
+    return note(busy ? 'warning' : 'danger', noteRow(err.message,
+      retry ? h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm', type: 'button', onclick: retry }, t('btn.retry')) : null), { role: busy ? 'status' : 'alert' })
   }
 
   // Snapshot: preview first (never writes), then write what the viewer saw: its changes and the signature of the
@@ -646,7 +685,7 @@ const MAIN = String.raw`
     const d = snap.data
     const mode = snapshotMode(d)
     const body = []
-    if (snap.changed) body.push(h('div', { class: 'note note-warn', role: 'status' }, t('snap.changed')))
+    if (snap.changed) body.push(note('warning', t('snap.changed'), { role: 'status' }))
     if (snap.error) body.push(errorBody(snap.error))
     if (mode === 'new') {
       body.push(h('p', null, t('snap.new', { path: d.path })))
@@ -662,8 +701,8 @@ const MAIN = String.raw`
       : t(mode === 'new' ? 'snap.cliNew' : 'snap.cli')))
     const foot = mode === 'same'
       ? [cancelButton(t('btn.close'))]
-      : [cancelButton(), h('button', { id: 'snap-confirm', class: 'btn btn-primary', type: 'button', disabled: snap.writing, 'aria-busy': snap.writing ? 'true' : null, onclick: confirmSnapshot },
-          snap.writing ? [spinner(), t('snap.writing')] : mode === 'new' ? t('snap.write') : t('snap.writeChanges'))]
+      : [cancelButton(), h('button', { id: 'snap-confirm', class: 'ui-btn ui-btn-default', type: 'button', disabled: snap.writing, 'aria-busy': snap.writing ? 'true' : null, 'aria-label': snap.writing ? t('snap.writing') : null, onclick: confirmSnapshot },
+          mode === 'new' ? t('snap.write') : t('snap.writeChanges'), snap.writing ? busySpinner() : null)]
     dialogFrame(snapTitle(), body, foot)
   }
   async function confirmSnapshot() {
@@ -708,7 +747,7 @@ const MAIN = String.raw`
   function renderFix() {
     if (fx.loading) { dialogFrame(t('fix.title'), loadingBody('fix.checking'), cancelButton()); return }
     if (!fx.data) { dialogFrame(t('fix.title'), errorBody(fx.error, openFix), cancelButton(t('btn.close'))); return }
-    const changedNote = fx.changed ? h('div', { class: 'note note-warn', role: 'status' }, t('fix.changed')) : null
+    const changedNote = fx.changed ? note('warning', t('fix.changed'), { role: 'status' }) : null
     const fixes = fx.data.fixes
     if (!fixes.length) { dialogFrame(t('fix.title'), [changedNote, h('p', null, t('fix.nothing'))], cancelButton(t('btn.close'))); return }
     const ids = fixes.map((f) => f.id)
@@ -721,8 +760,8 @@ const MAIN = String.raw`
       h('p', null, t('fix.will')),
       fixChanges(fx.data).map((c) => h('code', { class: 'cmd' }, c)),
       h('p', { class: 'muted small' }, t('fix.cli')),
-    ], [cancelButton(), h('button', { id: 'fix-confirm', class: 'btn btn-primary', type: 'button', disabled: fx.applying, 'aria-busy': fx.applying ? 'true' : null, onclick: confirmFix },
-      fx.applying ? [spinner(), t('fix.applying')] : t('fix.apply'))])
+    ], [cancelButton(), h('button', { id: 'fix-confirm', class: 'ui-btn ui-btn-default', type: 'button', disabled: fx.applying, 'aria-busy': fx.applying ? 'true' : null, 'aria-label': fx.applying ? t('fix.applying') : null, onclick: confirmFix },
+      t('fix.apply'), fx.applying ? busySpinner() : null)])
   }
   async function confirmFix() {
     const seq = dlg.seq
