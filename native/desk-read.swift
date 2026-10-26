@@ -74,12 +74,16 @@ struct Found {
 // Every window on each Desktop, grouped by space id.
 var bySpace: [Int: [Found]] = [:]
 var all: [Found] = []
+// Apps by pid from the workspace list. NSRunningApplication(processIdentifier:) alone now and then returns nil for
+// a running app (seen about once in 500 reads), which dropped all its windows and made Placements read as "open".
+let running = Dictionary(
+  NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
 let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
 for window in windows {
   guard (window[kCGWindowLayer as String] as? Int) == 0,
     let id = window[kCGWindowNumber as String] as? Int,
     let pid = window[kCGWindowOwnerPID as String] as? Int32,
-    let app = NSRunningApplication(processIdentifier: pid),
+    let app = running[pid] ?? NSRunningApplication(processIdentifier: pid),
     app.activationPolicy == .regular,
     let bundle = app.bundleIdentifier
   else { continue }
