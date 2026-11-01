@@ -1,6 +1,6 @@
 {
-  "commit": "1e9972cb84cd8947ab44715e8a3f4cbf3e7c3f64",
-  "dirty": false,
+  "commit": "975a5950e85604b26d57910f5a5b6e04692e4fd6",
+  "dirty": true,
   "flavor": "inline",
   "theme": "teal",
   "components": [
@@ -16,5 +16,5 @@
     "note",
     "status-dot"
   ],
-  "copiedAt": "2026-10-26"
+  "copiedAt": "2026-11-01"
 }
