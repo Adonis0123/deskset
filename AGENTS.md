@@ -27,6 +27,7 @@ src/
 │                 at-login.ts waits for Hammerspoon and Displays · doctor.ts Findings · settings.ts Mission Control settings
 │                 browsers.ts which Placements always get a new window
 │                 exec.ts the real CommandRunner · fs-safe.ts atomic writes · errors.ts UserError
+│                 lock.ts one Apply at a time across processes (`apply-running`)
 ├── macos/        real DeskDriver: desk-read.ts (runs native/desk-read.swift), hammerspoon.ts (`hs -c`), driver.ts,
 │                 install.ts (marked init.lua + LaunchAgent), app-icon.ts (Panel icons), native.ts (builds native/)
 ├── panel/        createPanelHandler and the standalone server for `deskset ui`
