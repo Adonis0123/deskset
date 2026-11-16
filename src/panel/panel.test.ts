@@ -889,6 +889,69 @@ describe('panel theme values', () => {
   })
 })
 
+describe('panel theme tokens', () => {
+  // sideby's PanelThemeTokens names (docs/guide/panel.md). A Portal passes one theme to both Panels, so deskset must
+  // accept every one of them: a single missing name makes deskset refuse the whole theme and fall back to its own look.
+  const SIDEBY_TOKENS = [
+    ...['font', 'monoFont', 'fontSize', 'smallSize', 'controlSize', 'headingSize', 'largeSize', 'titleSize'],
+    ...['titleWeight', 'headingWeight', 'strongWeight', 'buttonWeight', 'primaryWeight'],
+    ...[
+      'bg',
+      'surface',
+      'surfaceMuted',
+      'border',
+      'borderStrong',
+      'text',
+      'muted',
+      'faint',
+      'hover',
+      'active',
+    ],
+    ...[
+      'accent',
+      'accentSoft',
+      'focus',
+      'primary',
+      'primaryHover',
+      'primaryActive',
+      'onPrimary',
+      'primaryBorder',
+    ],
+    ...['primaryHoverBorder', 'buttonText', 'buttonHoverBorder', 'buttonHoverText', 'checkColor'],
+    ...['ok', 'okSoft', 'warn', 'warnSoft', 'fail', 'failSoft', 'okBar', 'warnBar', 'failBar', 'track'],
+    ...['logoBg', 'logoColor', 'logoBorder', 'shadow', 'focusOutline', 'focusRing'],
+    ...['radius', 'controlRadius', 'chipRadius', 'primaryRadius', 'controlHeight', 'controlHeightSmall'],
+    ...['fieldHeight', 'contentWidth', 'gutter'],
+  ]
+
+  it("accepts every token of sideby's theme, in light and dark", () => {
+    const tokens = Object.fromEntries(SIDEBY_TOKENS.map((name) => [name, '#c96442']))
+    assert.doesNotThrow(() => resolveTheme({ light: tokens, dark: tokens }))
+  })
+
+  it('puts the solid status colors and the bar track on the shared roles the status dots and badges read', () => {
+    const { light } = resolveTheme({
+      light: { okBar: '#27A644', warnBar: '#F0BF00', failBar: '#EB5757', track: '#E8E8EC' },
+    })
+    assert.deepEqual(light, [
+      '--success: #27A644',
+      '--warning: #F0BF00',
+      '--danger: #EB5757',
+      '--track: #E8E8EC',
+    ])
+  })
+
+  it("derives the main button's glow from the host's main color, so it is never the default teal", () => {
+    const { light, dark } = resolveTheme({ light: { primary: '#c96442' }, dark: { primary: '#d97757' } })
+    for (const decls of [light, dark])
+      assert.ok(decls.some((d) => d.startsWith('--shadow-accent:') && d.includes('var(--primary)')))
+  })
+
+  it('still refuses a token it does not know, naming it', () => {
+    assert.throws(() => resolveTheme({ light: { nope: '#fff' } as never }), /unknown token light\.nope/)
+  })
+})
+
 describe('panel server', () => {
   it('serves on 127.0.0.1, shifts past a busy port and reuses a running deskset panel', async () => {
     await withDesk(
@@ -942,7 +1005,10 @@ describe('page', () => {
         dark: { primary: '#123456' },
       }),
     )
-    assert.match(style, /:root \{ --primary: #e1f0fb; --radius: 10px; \}/)
+    assert.match(
+      style,
+      /:root \{ --primary: #e1f0fb; --shadow-accent: 0 12px 26px -14px color-mix\(in srgb, var\(--primary\) 45%, transparent\); --radius: 10px; \}/,
+    )
     const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
     assert.ok(
       dark.indexOf('--primary: #0E8C88') >= 0 &&

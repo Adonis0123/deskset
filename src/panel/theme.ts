@@ -69,6 +69,12 @@ export interface PanelThemeTokens {
   warnSoft?: string
   fail?: string
   failSoft?: string
+  /** Solid status colors (sideby's usage bars): status dots, badges and window markers here. */
+  okBar?: string
+  warnBar?: string
+  failBar?: string
+  /** Empty part of a bar or meter. */
+  track?: string
   /** The deskset mark in the page header. */
   logoBg?: string
   logoColor?: string
@@ -84,6 +90,8 @@ export interface PanelThemeTokens {
   /** Buttons and fields. */
   controlRadius?: string
   chipRadius?: string
+  /** Main action button's radius. */
+  primaryRadius?: string
   /** Button height; `controlHeightSmall` for buttons inside cards and banners. */
   controlHeight?: string
   controlHeightSmall?: string
@@ -158,6 +166,10 @@ const THEME_TOKENS: Record<keyof PanelThemeTokens, string[]> = {
   warnSoft: ['--warning-soft'],
   fail: ['--danger-text'],
   failSoft: ['--danger-soft'],
+  okBar: ['--success'],
+  warnBar: ['--warning'],
+  failBar: ['--danger'],
+  track: ['--track'],
   logoBg: ['--logo-bg'],
   logoColor: ['--logo-fg'],
   logoBorder: ['--logo-line'],
@@ -167,6 +179,7 @@ const THEME_TOKENS: Record<keyof PanelThemeTokens, string[]> = {
   radius: ['--radius'],
   controlRadius: [],
   chipRadius: ['--chip-radius'],
+  primaryRadius: [],
   controlHeight: [],
   controlHeightSmall: [],
   fieldHeight: [],
@@ -179,6 +192,8 @@ const THEME_TOKENS: Record<keyof PanelThemeTokens, string[]> = {
  * host's value too, so a focus halo or a pressed selection never keeps the default theme's color.
  */
 const DERIVED: Partial<Record<keyof PanelThemeTokens, string[]>> = {
+  // The main button's glow is a fixed teal in the shared library; follow the host's main color instead.
+  primary: ['--shadow-accent: 0 12px 26px -14px color-mix(in srgb, var(--primary) 45%, transparent)'],
   focus: ['--ring-halo: color-mix(in srgb, var(--ring) 30%, transparent)'],
   accentSoft: [
     '--accent-hover: color-mix(in srgb, var(--accent-foreground) 8%, var(--accent))',
