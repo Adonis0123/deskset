@@ -1,8 +1,9 @@
 ---
 name: deskset
-description: Use when the user wants their macOS desk rebuilt or checked — how many Mission Control Desktops each Display has and which apps open on which Desktop — for example after a restart ("set up my desktops", "open my apps on the right screens"), to record the current arrangement as the layout, to see what is missing or on the wrong Desktop, or to fix the hotkey, login item or Mission Control setting deskset needs. Drives the `deskset` CLI with `--json`.
+description: "Check or rebuild macOS Mission Control Desktops and app placements via deskset CLI --json. Triggers: 排列桌面、打开常用窗口到对应屏幕."
 metadata:
   version: "0.1.0"
+disable-model-invocation: true
 ---
 
 # deskset

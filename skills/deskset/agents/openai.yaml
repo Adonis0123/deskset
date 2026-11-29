@@ -1,0 +1,5 @@
+interface:
+  display_name: "Deskset"
+  short_description: "Rebuild and check macOS Mission Control Desktop layouts"
+policy:
+  allow_implicit_invocation: false
