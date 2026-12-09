@@ -941,10 +941,16 @@ describe('panel theme tokens', () => {
     ])
   })
 
-  it("derives the main button's glow from the host's main color, so it is never the default teal", () => {
-    const { light, dark } = resolveTheme({ light: { primary: '#c96442' }, dark: { primary: '#d97757' } })
-    for (const decls of [light, dark])
-      assert.ok(decls.some((d) => d.startsWith('--shadow-accent:') && d.includes('var(--primary)')))
+  it('derives the focus halo and soft accent states from the host tokens', () => {
+    const { light, dark } = resolveTheme({
+      light: { focus: '#c96442', accentSoft: '#f5e8e3' },
+      dark: { focus: '#d97757', accentSoft: '#2b1e19' },
+    })
+    for (const decls of [light, dark]) {
+      assert.ok(decls.some((d) => d.startsWith('--ring-halo:') && d.includes('var(--ring)')))
+      assert.ok(decls.some((d) => d.startsWith('--accent-hover:') && d.includes('var(--accent)')))
+      assert.ok(decls.some((d) => d.startsWith('--accent-active:') && d.includes('var(--accent)')))
+    }
   })
 
   it('still refuses a token it does not know, naming it', () => {
@@ -1005,14 +1011,11 @@ describe('page', () => {
         dark: { primary: '#123456' },
       }),
     )
-    assert.match(
-      style,
-      /:root \{ --primary: #e1f0fb; --shadow-accent: 0 12px 26px -14px color-mix\(in srgb, var\(--primary\) 45%, transparent\); --radius: 10px; \}/,
-    )
+    assert.match(style, /:root \{ --primary: #e1f0fb; --radius: 10px; \}/)
     const dark = style.slice(style.indexOf('@media (prefers-color-scheme: dark)'))
     assert.ok(
-      dark.indexOf('--primary: #0E8C88') >= 0 &&
-        dark.indexOf('--primary: #0E8C88') < dark.indexOf('--primary: #123456'),
+      dark.indexOf('--primary: #007D79') >= 0 &&
+        dark.indexOf('--primary: #007D79') < dark.indexOf('--primary: #123456'),
     )
     const html = renderPage({
       basePath: '',

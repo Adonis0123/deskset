@@ -192,8 +192,6 @@ const THEME_TOKENS: Record<keyof PanelThemeTokens, string[]> = {
  * host's value too, so a focus halo or a pressed selection never keeps the default theme's color.
  */
 const DERIVED: Partial<Record<keyof PanelThemeTokens, string[]>> = {
-  // The main button's glow is a fixed teal in the shared library; follow the host's main color instead.
-  primary: ['--shadow-accent: 0 12px 26px -14px color-mix(in srgb, var(--primary) 45%, transparent)'],
   focus: ['--ring-halo: color-mix(in srgb, var(--ring) 30%, transparent)'],
   accentSoft: [
     '--accent-hover: color-mix(in srgb, var(--accent-foreground) 8%, var(--accent))',

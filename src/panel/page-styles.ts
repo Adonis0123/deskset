@@ -131,7 +131,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .space.is-current .space-cap b { color: var(--accent-foreground); }
 .menubar { position: absolute; inset: 0 0 auto; height: 7%; min-height: 7px; background: color-mix(in srgb, var(--card) 30%, transparent); backdrop-filter: blur(6px); }
 .wins { list-style: none; margin: 0; padding: 0; position: absolute; inset: 0; }
-.win { position: absolute; display: flex; flex-direction: column; overflow: hidden; container-type: size; border-radius: var(--radius-lg); border: 1px solid color-mix(in srgb, var(--card) 50%, transparent); background: color-mix(in srgb, var(--card) 90%, transparent); backdrop-filter: blur(10px) saturate(1.4); box-shadow: var(--shadow-popover); cursor: default; }
+.win { position: absolute; display: flex; flex-direction: column; overflow: hidden; container-type: size; border-radius: var(--radius-lg); border: 1px solid var(--overlay-border); background: color-mix(in srgb, var(--card) 90%, transparent); backdrop-filter: blur(10px) saturate(1.4); box-shadow: var(--shadow-popover); cursor: default; }
 .win-bar { flex: none; display: flex; align-items: center; gap: 4px; height: 11px; padding: 0 4px; }
 .win-bar i { width: 4px; height: 4px; border-radius: 50%; background: var(--danger); }
 .win-bar i:nth-child(2) { background: var(--warning); } .win-bar i:nth-child(3) { background: var(--success); }
@@ -158,7 +158,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .win.lvl-fail { border: 1.5px solid var(--danger); }
 .win.lvl-fail .win-badge { background: var(--danger); }
 .win.lvl-fail .win-state { background: var(--danger-soft); color: var(--danger-text); }
-.win.lvl-muted { opacity: .75; box-shadow: none; }
+.win.lvl-muted { opacity: .75; border-color: var(--border); box-shadow: none; }
 @container (max-height: 100px) { .win-detail { display: none; } }
 @container (max-height: 84px) or (max-width: 90px) { .win-state { display: none; } }
 @container (max-height: 56px) or (max-width: 64px) { .win-name { display: none; } }
@@ -167,7 +167,7 @@ code { font-family: var(--mono); font-size: 12px; }
 .thumb-missing::before { background: var(--muted); filter: none; }
 .thumb-missing .wins, .thumb-missing .menubar { opacity: .45; }
 .thumb-missing .thumb-empty { color: var(--subtle-foreground); text-shadow: none; }
-.thumb-flag { position: absolute; left: 50%; top: 54%; transform: translate(-50%, -50%); box-shadow: var(--shadow-popover); max-width: calc(100% - 16px); padding: 0 8px; border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thumb-flag { position: absolute; left: 50%; top: 54%; transform: translate(-50%, -50%); border: 1px solid var(--overlay-border); box-shadow: var(--shadow-popover); max-width: calc(100% - 16px); padding: 0 8px; border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .space-cap { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; font-size: 12px; }
 .space-cap b { white-space: nowrap; }
 .space-cap .faint { margin-left: auto; white-space: nowrap; }
