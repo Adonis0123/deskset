@@ -289,7 +289,23 @@ async function buildState(rt: Runtime, opts: { version: string; readOnly: boolea
     generatedAt: new Date().toISOString(),
     layoutPath: tildify(rt.paths.layoutFile, rt.paths.home),
   }
-  // Doctor reads the desk too, so it runs beside the Plan; either may fail without hiding the other.
+  // Prefer the deduplicated `inspect()` path (one layout read + one desk-read shared between Plan and Doctor).
+  if (rt.inspect) {
+    const got = await rt.inspect()
+    let layout: Pick<PanelState, 'layout' | 'layoutErrors' | 'layoutError' | 'plan' | 'planError'>
+    if (!got.layout) layout = { layout: 'unreadable', layoutError: hide(message(got.layoutError)) }
+    else if (got.layout.status === 'missing') layout = { layout: 'missing' }
+    else if (got.layout.status === 'invalid')
+      layout = { layout: 'invalid', layoutErrors: got.layout.errors.map(hide) }
+    else if (got.plan) layout = { layout: 'ok', plan: got.plan }
+    else layout = { layout: 'ok', planError: hide(message(got.planError)) }
+
+    const doc = got.doctor
+      ? { doctor: hideFindings(got.doctor, hide), fixable: fixableFindings(got.doctor).length > 0 }
+      : { doctorError: hide(message(got.doctorError)), fixable: false }
+    return { ...base, ...layout, ...doc }
+  }
+  // Fallback for custom Runtime mocks without `inspect()`.
   const doctor = rt.doctor().then(
     (d) => ({ doctor: hideFindings(d, hide), fixable: fixableFindings(d).length > 0 }),
     (err: unknown) => ({ doctorError: hide(message(err)), fixable: false }),

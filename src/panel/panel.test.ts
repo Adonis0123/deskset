@@ -1186,4 +1186,517 @@ describe('panel language', () => {
       assert.equal(JSON.parse(en.store.get('deskset.panel.v1')!).lang, 'zh', 'and saves the choice')
     }
   })
+
+  it('reads the desk only once per GET /api/state request (shared between Plan and Doctor)', async () => {
+    await withDesk(
+      async (d) => {
+        const { server, port } = await panel(d)
+        try {
+          const r = await fetch(`http://127.0.0.1:${port}/api/state`)
+          assert.equal(r.status, 200)
+          const body = (await r.json()) as PanelState
+          assert.equal(body.layout, 'ok')
+          assert.ok(body.plan)
+          assert.ok(body.doctor)
+          assert.equal(d.desk.reads, 1)
+        } finally {
+          server.close()
+        }
+      },
+      { layout },
+    )
+  })
+})
+
+interface MockRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+interface MockAnim {
+  keyframes: unknown
+  options: Record<string, unknown>
+  paused: number
+  played: number
+  cancelled: number
+  onfinish: (() => void) | null
+  oncancel: (() => void) | null
+  pause: () => void
+  play: () => void
+  cancel: () => void
+}
+
+function camelToDataAttr(prop: string): string {
+  return `data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`
+}
+
+/** Lightweight DOM element with synced `dataset`, event bubbling, `isConnected` and controllable WAAPI mocks. */
+class FakeNode {
+  tag: string
+  className = ''
+  textContent = ''
+  hidden = false
+  title = ''
+  disabled = false
+  style: Record<string, string> = {}
+  clientLeft = 0
+  clientTop = 0
+  scrollLeft = 0
+  scrollTop = 0
+  parent: FakeNode | null = null
+  children: FakeNode[] = []
+  attrs = new Map<string, string>()
+  listeners = new Map<string, Set<(ev: { target: FakeNode; currentTarget?: FakeNode }) => void>>()
+  rect: MockRect = { left: 0, top: 0, width: 0, height: 0 }
+  animate?: (keyframes: unknown, options: Record<string, unknown>) => MockAnim
+  dataset: Record<string, string | undefined>
+  #root: boolean
+
+  constructor(
+    tag: string,
+    opts: { root?: boolean; onAnimate?: (el: FakeNode, a: MockAnim) => void; noAnimate?: boolean } = {},
+  ) {
+    this.tag = tag
+    this.#root = Boolean(opts.root)
+    if (!opts.noAnimate) {
+      this.animate = (keyframes, options) => {
+        const anim: MockAnim = {
+          keyframes: JSON.parse(JSON.stringify(keyframes)),
+          options: JSON.parse(JSON.stringify(options)) as Record<string, unknown>,
+          paused: 0,
+          played: 0,
+          cancelled: 0,
+          onfinish: null,
+          oncancel: null,
+          pause() {
+            this.paused++
+          },
+          play() {
+            this.played++
+          },
+          cancel() {
+            this.cancelled++
+            this.oncancel?.()
+          },
+        }
+        opts.onAnimate?.(this, anim)
+        return anim
+      }
+    }
+    this.dataset = new Proxy(
+      {},
+      {
+        get: (_t, prop) => (typeof prop === 'string' ? this.attrs.get(camelToDataAttr(prop)) : undefined),
+        set: (_t, prop, val) => {
+          if (typeof prop === 'string') this.attrs.set(camelToDataAttr(prop), String(val))
+          return true
+        },
+        deleteProperty: (_t, prop) => {
+          if (typeof prop === 'string') this.attrs.delete(camelToDataAttr(prop))
+          return true
+        },
+        has: (_t, prop) => (typeof prop === 'string' ? this.attrs.has(camelToDataAttr(prop)) : false),
+      },
+    )
+  }
+
+  get isConnected(): boolean {
+    let cur: FakeNode | null = this
+    while (cur) {
+      if (cur.#root) return true
+      cur = cur.parent
+    }
+    return false
+  }
+
+  setAttribute(k: string, v: string) {
+    if (k === 'class') this.className = v
+    this.attrs.set(k, v)
+  }
+
+  getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null
+  }
+
+  hasAttribute(k: string): boolean {
+    return this.attrs.has(k)
+  }
+
+  removeAttribute(k: string) {
+    this.attrs.delete(k)
+  }
+
+  append(...nodes: unknown[]) {
+    for (const n of nodes) {
+      if (n instanceof FakeNode) {
+        if (n.parent) n.remove()
+        n.parent = this
+        this.children.push(n)
+      }
+    }
+  }
+
+  replaceChildren(...nodes: unknown[]) {
+    for (const c of this.children) c.parent = null
+    this.children = []
+    this.append(...nodes)
+  }
+
+  remove() {
+    if (!this.parent) return
+    const i = this.parent.children.indexOf(this)
+    if (i >= 0) this.parent.children.splice(i, 1)
+    this.parent = null
+  }
+
+  addEventListener(type: string, fn: (ev: { target: FakeNode; currentTarget?: FakeNode }) => void) {
+    let set = this.listeners.get(type)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(type, set)
+    }
+    set.add(fn)
+  }
+
+  removeEventListener(type: string, fn: (ev: { target: FakeNode; currentTarget?: FakeNode }) => void) {
+    this.listeners.get(type)?.delete(fn)
+  }
+
+  dispatch(type: string, opts: { bubbles?: boolean; target?: FakeNode } = {}) {
+    const target = opts.target ?? this
+    let cur: FakeNode | null = this
+    while (cur) {
+      const fns = cur.listeners.get(type)
+      if (fns) for (const fn of [...fns]) fn({ target, currentTarget: cur })
+      cur = opts.bubbles ? cur.parent : null
+    }
+  }
+
+  getBoundingClientRect(): MockRect {
+    return this.rect
+  }
+
+  hasClass(cls: string): boolean {
+    return this.className.split(/\s+/).includes(cls)
+  }
+
+  querySelector(sel: string): FakeNode | null {
+    for (const child of this.children) {
+      if (child.matchesSimple(sel)) return child
+      const nested = child.querySelector(sel)
+      if (nested) return nested
+    }
+    return null
+  }
+
+  matchesSimple(sel: string): boolean {
+    if (sel === '.ui-lang-item[aria-current="true"]') {
+      return this.hasClass('ui-lang-item') && this.getAttribute('aria-current') === 'true'
+    }
+    if (sel.startsWith('.')) return this.hasClass(sel.slice(1))
+    return false
+  }
+}
+
+function runInteractivePage(html: string, opts: { reducedMotion?: boolean; noAnimate?: boolean } = {}) {
+  const json = (id: string) =>
+    new RegExp(`<script type="application/json" id="${id}">(.*?)</script>`).exec(html)![1]!
+  const script = /<script nonce="n">([\s\S]*?)<\/script>/.exec(html)![1]!
+  const anims: { el: FakeNode; anim: MockAnim }[] = []
+  const mk = (tag: string, extra: { root?: boolean } = {}) =>
+    new FakeNode(tag, {
+      ...extra,
+      noAnimate: opts.noAnimate,
+      onAnimate: (el, anim) => anims.push({ el, anim }),
+    })
+
+  const body = mk('body', { root: true })
+  const langBox = mk('span')
+  langBox.className = 'ui-lang'
+  langBox.clientLeft = 1
+  langBox.clientTop = 1
+  langBox.rect = { left: 100, top: 10, width: 78, height: 28 }
+  const langEn = mk('button')
+  langEn.className = 'ui-lang-item'
+  langEn.rect = { left: 101, top: 11, width: 34, height: 26 }
+  const langZh = mk('button')
+  langZh.className = 'ui-lang-item'
+  langZh.rect = { left: 135, top: 11, width: 42, height: 26 }
+  langBox.append(langEn, langZh)
+  const themeBtn = mk('button')
+  const refreshBtn = mk('button')
+  const toastsBox = Object.assign(mk('div'), {
+    popoverOpen: false,
+    showPopoverCalls: 0,
+    hidePopoverCalls: 0,
+    matches(sel: string) {
+      return sel === ':popover-open' ? this.popoverOpen : false
+    },
+    showPopover() {
+      this.showPopoverCalls++
+      this.popoverOpen = true
+    },
+    hidePopover() {
+      this.hidePopoverCalls++
+      this.popoverOpen = false
+    },
+  })
+  body.append(langBox, themeBtn, refreshBtn, toastsBox)
+
+  const els: Record<string, unknown> = {
+    'deskset-boot': { textContent: json('deskset-boot') },
+    'deskset-i18n': { textContent: json('deskset-i18n') },
+    lang: langBox,
+    'lang-en': langEn,
+    'lang-zh': langZh,
+    theme: themeBtn,
+    refresh: refreshBtn,
+    toasts: toastsBox,
+    ver: mk('span'),
+    updated: mk('span'),
+    banners: mk('div'),
+    actions: mk('div'),
+    meta: mk('div'),
+    'checks-status': mk('span'),
+    findings: mk('div'),
+    desk: mk('div'),
+  }
+
+  let now = 10_000
+  let nextTimerId = 1
+  const timers = new Map<number, { at: number; fn: () => void }>()
+  const setTimeoutFake = (fn: () => void, ms = 0) => {
+    const id = nextTimerId++
+    timers.set(id, { at: now + Math.max(0, ms), fn })
+    return id
+  }
+  const clearTimeoutFake = (id: number) => {
+    timers.delete(id)
+  }
+  const advance = (ms: number) => {
+    const target = now + ms
+    while (true) {
+      let earliestId: number | null = null
+      let earliestAt = Infinity
+      for (const [id, entry] of timers) {
+        if (entry.at <= target && entry.at < earliestAt) {
+          earliestAt = entry.at
+          earliestId = id
+        }
+      }
+      if (earliestId === null) break
+      const entry = timers.get(earliestId)!
+      timers.delete(earliestId)
+      now = entry.at
+      entry.fn()
+    }
+    now = target
+  }
+
+  class FakeDate extends Date {
+    static override now() {
+      return now
+    }
+  }
+
+  const root = { lang: '', setAttribute: () => {}, removeAttribute: () => {} }
+  const doc = {
+    body,
+    documentElement: root,
+    hidden: false,
+    activeElement: body,
+    getElementById: (id: string) => els[id] ?? mk('div'),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag: string) => mk(tag),
+    createElementNS: (_ns: string, tag: string) => mk(tag),
+    createTextNode: (text: string) => {
+      const n = mk('#text')
+      n.textContent = text
+      return n
+    },
+    addEventListener: () => {},
+  }
+  const win = {
+    parent: null as unknown,
+    matchMedia: () => ({ matches: Boolean(opts.reducedMotion) }),
+    addEventListener: () => {},
+  }
+  win.parent = win
+
+  const store = new Map<string, string>()
+  runInNewContext(script, {
+    document: doc,
+    window: win,
+    Node: FakeNode,
+    Date: FakeDate,
+    navigator: { language: 'en-US' },
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+    },
+    fetch: () => new Promise(() => {}),
+    setInterval: () => 0,
+    setTimeout: setTimeoutFake,
+    clearTimeout: clearTimeoutFake,
+  })
+
+  return { langBox, langEn, langZh, themeBtn, toastsBox, anims, advance }
+}
+
+describe('panel micro-interactions', () => {
+  it('ships the shared UI CSS for toast timer, toast overflow clip and lang glide', () => {
+    const html = renderPage({ basePath: '', token: 't', nonce: 'n' })
+    assert.match(html, /\.ui-toast-timer\s*\{/)
+    assert.match(html, /\.ui-lang-glide\s*\{/)
+    assert.match(html, /\.ui-lang-item\[data-gliding\]\[aria-current="true"\]/)
+    assert.match(html, /\.ui-toast\s*\{[^}]*overflow:\s*hidden;/)
+  })
+
+  it('toast shows .ui-toast-timer, pauses remaining countdown on hover, and exits via data-closing + animationend/170ms fallback', () => {
+    const html = renderPage({ basePath: '', token: 't', nonce: 'n' })
+    const p = runInteractivePage(html)
+
+    // Clicking theme toggles system -> light and triggers a toast.
+    p.themeBtn.dispatch('click')
+    assert.equal(p.toastsBox.children.length, 1)
+    assert.equal(p.toastsBox.popoverOpen, true)
+    const toastEl = p.toastsBox.children[0]!
+    assert.equal(toastEl.hasAttribute('data-toast'), true)
+    const bar = toastEl.querySelector('.ui-toast-timer')
+    assert.ok(bar, 'countdown bar is appended inside the toast')
+    assert.equal(bar.getAttribute('aria-hidden'), 'true')
+    const barAnim = p.anims.find((a) => a.el === bar)
+    assert.ok(barAnim, 'countdown bar starts WAAPI scaleX animation')
+    assert.deepEqual(barAnim.anim.keyframes, [{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }])
+    const duration = Number(barAnim.anim.options.duration)
+    assert.ok(duration >= 2500 && duration <= 9000)
+    assert.equal(barAnim.anim.options.easing, 'linear')
+    assert.equal(barAnim.anim.options.fill, 'forwards')
+
+    // Hover after 1000ms pauses both timeout and WAAPI countdown.
+    p.advance(1000)
+    toastEl.dispatch('mouseenter')
+    assert.equal(barAnim.anim.paused, 1)
+    p.advance(10_000)
+    assert.equal(toastEl.hasAttribute('data-closing'), false)
+    assert.equal(toastEl.isConnected, true)
+
+    // Leaving resumes with the exact remaining duration.
+    toastEl.dispatch('mouseleave')
+    assert.equal(barAnim.anim.played, 1)
+    const remaining = duration - 1000
+    p.advance(remaining - 1)
+    assert.equal(toastEl.hasAttribute('data-closing'), false)
+    p.advance(1)
+    assert.equal(toastEl.hasAttribute('data-toast'), false)
+    assert.equal(toastEl.hasAttribute('data-closing'), true)
+    assert.equal(toastEl.isConnected, true, 'stays mounted while exit animation plays')
+    assert.equal(barAnim.anim.paused, 2)
+
+    // Child animationend must not remove the toast early.
+    const title = toastEl.querySelector('.ui-toast-title')!
+    title.dispatch('animationend', { bubbles: true })
+    assert.equal(toastEl.isConnected, true)
+
+    // Toast's own animationend removes it and hides the empty popover viewport.
+    toastEl.dispatch('animationend', { bubbles: true })
+    assert.equal(toastEl.isConnected, false)
+    assert.equal(p.toastsBox.children.length, 0)
+    assert.equal(p.toastsBox.popoverOpen, false)
+    assert.equal(p.toastsBox.hidePopoverCalls, 1)
+
+    // Second toast dismissed via close button falls back to 170ms removal if animationend never fires.
+    p.themeBtn.dispatch('click')
+    const toast2 = p.toastsBox.children[0]!
+    const closeBtn = toast2.querySelector('.ui-toast-close')!
+    closeBtn.dispatch('click')
+    closeBtn.dispatch('click') // duplicate dismiss is ignored
+    assert.equal(toast2.hasAttribute('data-toast'), false)
+    assert.equal(toast2.hasAttribute('data-closing'), true)
+    p.advance(169)
+    assert.equal(toast2.isConnected, true)
+    p.advance(1)
+    assert.equal(toast2.isConnected, false)
+    assert.equal(p.toastsBox.popoverOpen, false)
+    assert.equal(p.toastsBox.hidePopoverCalls, 2)
+  })
+
+  it('toast removes synchronously and skips .ui-toast-timer under reduced motion or without WAAPI', () => {
+    const html = renderPage({ basePath: '', token: 't', nonce: 'n' })
+    for (const opts of [{ reducedMotion: true }, { noAnimate: true }]) {
+      const p = runInteractivePage(html, opts)
+      p.themeBtn.dispatch('click')
+      const toastEl = p.toastsBox.children[0]!
+      assert.equal(toastEl.querySelector('.ui-toast-timer'), null)
+      const closeBtn = toastEl.querySelector('.ui-toast-close')!
+      closeBtn.dispatch('click')
+      assert.equal(toastEl.isConnected, false)
+      assert.equal(p.toastsBox.children.length, 0)
+      assert.equal(p.toastsBox.popoverOpen, false)
+    }
+  })
+
+  it('glides .ui-lang-glide across #lang, marks data-ui-glide, interrupts rapid switches, and respects reduced motion', () => {
+    const html = renderPage({ basePath: '', token: 't', nonce: 'n' })
+    const p = runInteractivePage(html)
+
+    assert.equal(p.langBox.dataset.uiGlide, 'lang')
+    assert.equal(p.langBox.querySelector('.ui-lang-glide'), null, 'no glide on initial boot')
+    assert.equal(p.anims.length, 0)
+
+    // Theme click does not switch language or start a glide.
+    p.themeBtn.dispatch('click')
+    assert.equal(p.langBox.querySelector('.ui-lang-glide'), null)
+
+    // Switch EN -> ZH starts a 200ms WAAPI glide and hides target static fill via data-gliding.
+    p.langZh.dispatch('click')
+    assert.equal(p.langEn.getAttribute('aria-current'), null)
+    assert.equal(p.langZh.getAttribute('aria-current'), 'true')
+    assert.equal(p.langZh.hasAttribute('data-gliding'), true)
+    const ghost1 = p.langBox.querySelector('.ui-lang-glide')
+    assert.ok(ghost1)
+    assert.equal(ghost1.getAttribute('aria-hidden'), 'true')
+    assert.equal(ghost1.style.width, '42px')
+    assert.equal(ghost1.style.height, '26px')
+    const glide1 = p.anims.find((a) => a.el === ghost1)!
+    assert.ok(glide1)
+    assert.equal(glide1.anim.options.duration, 200)
+    assert.equal(glide1.anim.options.easing, 'cubic-bezier(0.22, 1, 0.36, 1)')
+    assert.deepEqual(glide1.anim.keyframes, [
+      { transform: `translate(0px,0px) scale(${34 / 42},1)` },
+      { transform: 'translate(34px,0px) scale(1,1)' },
+    ])
+
+    // Rapid switch back ZH -> EN mid-flight interrupts the first glide from ghost1's live rect.
+    ghost1.rect = { left: 118, top: 11, width: 38, height: 26 }
+    p.langEn.dispatch('click')
+    assert.equal(glide1.anim.cancelled, 1)
+    assert.equal(ghost1.isConnected, false)
+    assert.equal(p.langZh.hasAttribute('data-gliding'), false)
+    assert.equal(p.langEn.getAttribute('aria-current'), 'true')
+    assert.equal(p.langEn.hasAttribute('data-gliding'), true)
+    const ghost2 = p.langBox.querySelector('.ui-lang-glide')
+    assert.ok(ghost2 && ghost2 !== ghost1)
+    const glide2 = p.anims.find((a) => a.el === ghost2)!
+    assert.deepEqual(glide2.anim.keyframes, [
+      { transform: `translate(17px,0px) scale(${38 / 34},1)` },
+      { transform: 'translate(0px,0px) scale(1,1)' },
+    ])
+
+    // Completing the second glide removes both ghost and data-gliding.
+    glide2.anim.onfinish?.()
+    assert.equal(ghost2.isConnected, false)
+    assert.equal(p.langEn.hasAttribute('data-gliding'), false)
+
+    // Reduced motion skips the glide cleanly.
+    const reduced = runInteractivePage(html, { reducedMotion: true })
+    assert.equal(reduced.langBox.dataset.uiGlide, 'lang')
+    reduced.langZh.dispatch('click')
+    assert.equal(reduced.langZh.getAttribute('aria-current'), 'true')
+    assert.equal(reduced.langZh.hasAttribute('data-gliding'), false)
+    assert.equal(reduced.langBox.querySelector('.ui-lang-glide'), null)
+  })
 })

@@ -14,6 +14,7 @@ import type {
   Clock,
   CommandRunner,
   DeskDriver,
+  DeskState,
   HammerspoonProbe,
   InstallProbe,
   InstallResult,
@@ -59,10 +60,24 @@ export interface SnapshotPlan {
   needsConfirm: boolean
 }
 
+export interface RuntimeInspect {
+  layout?: LayoutRead
+  layoutError?: unknown
+  plan?: Plan
+  planError?: unknown
+  doctor?: DoctorReport
+  doctorError?: unknown
+}
+
 export interface Runtime {
   paths: Paths
   readLayout(): Promise<LayoutRead>
   status(): Promise<StatusResult>
+  /**
+   * Reads layout and desk state once and computes both Plan and Doctor concurrently (ADR-0006, used by Panel
+   * `GET /api/state`). Each part isolates its own error so one failure never hides the other.
+   */
+  inspect?(): Promise<RuntimeInspect>
   /** Throws `apply-running` while another Apply (any process) holds the lock in `paths.cacheDir`. */
   apply(opts?: { atLogin?: boolean }): Promise<ApplyRun>
   /**
@@ -100,6 +115,49 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
     async status() {
       const layout = requireLayout(await load())
       return { layoutPath: paths.layoutFile, plan: plan(layout, await driver.readState()) }
+    },
+
+    async inspect() {
+      let layout: LayoutRead | undefined
+      let layoutError: unknown
+      try {
+        layout = await load()
+      } catch (err) {
+        layoutError = err
+      }
+      // Share one `readState()` promise between Plan and Doctor when the layout is valid.
+      let sharedDesk: Promise<DeskState> | undefined
+      const readShared = () => {
+        if (!sharedDesk) sharedDesk = driver.readState()
+        return sharedDesk
+      }
+      const doctorPromise = layout
+        ? runDoctor({
+            layout,
+            hammerspoon,
+            install: installProbe,
+            readState: readShared,
+            dockSetting: (setting) => readDockSetting(run, setting),
+          }).then(
+            (doctor) => ({ doctor }),
+            (doctorError: unknown) => ({ doctorError }),
+          )
+        : Promise.resolve({ doctorError: layoutError })
+
+      const planPromise =
+        layout?.status === 'ok'
+          ? readShared().then(
+              (desk) => ({ plan: plan(layout.layout, desk) }),
+              (planError: unknown) => ({ planError }),
+            )
+          : Promise.resolve({})
+
+      const [planPart, doctorPart] = await Promise.all([planPromise, doctorPromise])
+      return {
+        ...(layout ? { layout } : { layoutError }),
+        ...planPart,
+        ...doctorPart,
+      }
     },
 
     async apply(opts = {}) {

@@ -178,6 +178,7 @@ export const UI_CSS = `:root { --font-sans: -apple-system, BlinkMacSystemFont, "
 :is(a, button).ui-badge[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); }
 @media (prefers-reduced-motion: reduce) { :is(a, button).ui-badge { transition: none; } }
 .ui-lang {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0;
@@ -188,6 +189,8 @@ export const UI_CSS = `:root { --font-sans: -apple-system, BlinkMacSystemFont, "
   background: var(--card);
 }
 .ui-lang-item {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -213,9 +216,26 @@ export const UI_CSS = `:root { --font-sans: -apple-system, BlinkMacSystemFont, "
 .ui-lang-item:is(:hover, [data-force="hover"]):not([aria-current="true"], [aria-disabled="true"]) { background-color: var(--nav-hover); color: var(--foreground); }
 .ui-lang-item:is(:active, [data-force="active"]):not([aria-current="true"], [aria-disabled="true"]) { background-color: var(--nav-pressed); color: var(--foreground); }
 .ui-lang-item[aria-current="true"] { background-color: var(--accent); color: var(--accent-foreground); }
+.ui-lang-glide {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent);
+  background-clip: padding-box;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.ui-lang-item[data-gliding][aria-current="true"] { background-color: transparent; }
 .ui-lang-item:is(:focus-visible, [data-force="focus"]) { border-color: var(--ring); box-shadow: 0 0 0 3px var(--ring-halo); }
 .ui-lang-item:is([aria-disabled="true"], [data-force="disabled"]) { background-color: transparent; color: var(--disabled-foreground); cursor: not-allowed; }
-@media (prefers-reduced-motion: reduce) { .ui-lang-item { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-lang-item { transition: none; }
+  .ui-lang-glide { display: none; }
+}
 .ui-dialog {
   position: fixed;
   inset: 0;
@@ -325,6 +345,7 @@ dialog.ui-dialog[open]::backdrop {
   gap: var(--space-2);
   width: 100%;
   padding: var(--space-3);
+  overflow: hidden;
   border: 1px solid var(--overlay-border);
   border-radius: var(--radius-xl);
   background: var(--popover);
@@ -344,6 +365,20 @@ dialog.ui-dialog[open]::backdrop {
 .ui-toast-description { margin: 0; font-size: var(--text-sm); color: var(--muted-foreground); }
 .ui-toast-action { flex: none; align-self: center; }
 .ui-toast-close { flex: none; margin: -4px -4px 0 0; }
+.ui-toast-timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--primary);
+  transform-origin: left center;
+  pointer-events: none;
+}
+.ui-toast-success .ui-toast-timer { background: var(--success); }
+.ui-toast-warning .ui-toast-timer { background: var(--warning); }
+.ui-toast-danger .ui-toast-timer { background: var(--danger); }
+.ui-toast-info .ui-toast-timer { background: var(--info); }
 .ui-toast:is([data-toast], [data-state="open"]) { animation: ui-toast-in var(--duration-enter) var(--ease-out) both; }
 .ui-toast:is([data-closing], [data-state="closed"]) { animation: ui-toast-out var(--duration-exit) var(--ease-in) forwards; }
 .ui-toast[data-swipe="move"] { transform: translateX(var(--radix-toast-swipe-move-x)); }
@@ -354,6 +389,7 @@ dialog.ui-dialog[open]::backdrop {
 @keyframes ui-toast-swipe { from { transform: translateX(var(--radix-toast-swipe-end-x)); } to { transform: translateX(100%); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .ui-toast, .ui-toast:is([data-toast], [data-closing], [data-state], [data-swipe]) { animation: none; transition: none; }
+  .ui-toast-timer { display: none; }
 }
 .ui-empty {
   display: flex;

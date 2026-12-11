@@ -174,7 +174,7 @@ const MAIN = String.raw`
   }
   // A note's text with its action buttons on the right.
   function noteRow(text, ...actions) { return h('div', { class: 'note-row' }, h('div', null, text), actions) }
-  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const reducedMotion = () => Boolean(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
 
   // ---------- focus ----------
   // Renders rebuild their buttons, which drops keyboard focus to the page. Rebuilt controls carry a stable data-focus
@@ -250,34 +250,149 @@ const MAIN = String.raw`
     if (typeof el.showPopover !== 'function') return
     try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover() } catch {}
   }
+  function hideEmptyToasts() {
+    const box = $('toasts')
+    if (!box || box.children?.length || typeof box.hidePopover !== 'function') return
+    try { if (box.matches?.(':popover-open')) box.hidePopover() } catch {}
+  }
   function toast(text, opts) {
     opts = opts || {}
     const kind = opts.kind || 'ok'
     const ms = Math.max(2500, Math.min(9000, 1800 + text.length * 40 + (kind === 'fail' ? 2000 : 0)))
     const old = toasts.find((x) => x.text === text || (opts.key && x.key === opts.key))
     if (old) dismiss(old)
-    const item = { text, key: opts.key || null }
+    const item = { text, key: opts.key || null, remainingMs: ms, startedAt: 0, timer: 0, timerAnim: null, closing: false }
     const variant = { ok: 'success', fail: 'danger', warn: 'warning' }[kind]
     item.el = h('div', { class: 'ui-toast' + (variant ? ' ui-toast-' + variant : ''), role: kind === 'fail' ? 'alert' : null, 'data-toast': '' },
       variant ? h('span', { class: 'ui-toast-icon' }, statusIcon(variant === 'success' ? 'tip' : variant, '')) : null,
       h('div', { class: 'ui-toast-content' }, h('p', { class: 'ui-toast-title' }, text)),
       h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm ui-btn-icon ui-toast-close', type: 'button', 'aria-label': t('btn.dismiss'), onclick: () => dismiss(item) }, icon('x')))
-    item.el.addEventListener('mouseenter', () => clearTimeout(item.timer))
-    item.el.addEventListener('mouseleave', () => { item.timer = setTimeout(() => dismiss(item), 2500) })
+    item.el.addEventListener('mouseenter', () => {
+      if (item.closing) return
+      clearTimeout(item.timer)
+      if (item.startedAt) {
+        item.remainingMs = Math.max(0, item.remainingMs - (Date.now() - item.startedAt))
+        item.startedAt = 0
+      }
+      try { item.timerAnim?.pause?.() } catch {}
+    })
+    item.el.addEventListener('mouseleave', () => {
+      if (item.closing) return
+      clearTimeout(item.timer)
+      item.startedAt = Date.now()
+      item.timer = setTimeout(() => dismiss(item), item.remainingMs || 2500)
+      try { item.timerAnim?.play?.() } catch {}
+    })
     toasts.push(item)
     $('toasts').append(item.el)
     raiseToasts()
+    if (!reducedMotion() && typeof item.el.animate === 'function') {
+      const bar = h('span', { class: 'ui-toast-timer', 'aria-hidden': 'true' })
+      item.el.append(bar)
+      if (typeof bar.animate === 'function') {
+        try {
+          item.timerAnim = bar.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration: ms, easing: 'linear', fill: 'forwards' })
+        } catch {}
+      }
+    }
     while (toasts.length > 3) dismiss(toasts[0])
-    item.timer = setTimeout(() => dismiss(item), ms)
+    item.startedAt = Date.now()
+    item.timer = setTimeout(() => dismiss(item), item.remainingMs)
   }
   function dismiss(item) {
+    if (!item || item.closing) return
+    item.closing = true
     clearTimeout(item.timer)
     const i = toasts.indexOf(item)
     if (i >= 0) toasts.splice(i, 1)
-    item.el.remove()
+    try { item.timerAnim?.pause?.() } catch {}
+    let done = false
+    let fallback = 0
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(fallback)
+      item.el.removeEventListener?.('animationend', onEnd)
+      item.el.remove()
+      hideEmptyToasts()
+    }
+    const onEnd = (ev) => { if (ev.target === item.el) finish() }
+    if (reducedMotion() || !item.el.isConnected || typeof item.el.animate !== 'function') {
+      finish()
+      return
+    }
+    if (item.el.dataset) {
+      delete item.el.dataset.toast
+      item.el.dataset.closing = ''
+    } else {
+      item.el.removeAttribute?.('data-toast')
+      item.el.setAttribute?.('data-closing', '')
+    }
+    item.el.addEventListener('animationend', onEnd)
+    fallback = setTimeout(finish, 170)
   }
 
   // ---------- header ----------
+  const LANG_GLIDE_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
+  let langGlide = null
+  function stopLangGlide() {
+    const cur = langGlide
+    if (!cur) return
+    langGlide = null
+    cur.target.removeAttribute('data-gliding')
+    try { cur.anim.cancel() } catch {}
+    cur.ghost.remove()
+  }
+  function rectInContainer(rect, box, boxRect) {
+    if (!rect || !boxRect) return null
+    const ox = boxRect.left + (box.clientLeft || 0) - (box.scrollLeft || 0)
+    const oy = boxRect.top + (box.clientTop || 0) - (box.scrollTop || 0)
+    return { x: rect.left - ox, y: rect.top - oy, w: rect.width, h: rect.height }
+  }
+  function glideLang(lb, from, next) {
+    stopLangGlide()
+    if (lb.hidden || reducedMotion() || !from || !(from.w > 0)) return
+    const to = rectInContainer(next.getBoundingClientRect?.(), lb, lb.getBoundingClientRect?.())
+    if (!to || !(to.w > 0)) return
+    if (Math.abs(from.x - to.x) < 0.5 && Math.abs(from.y - to.y) < 0.5 && Math.abs(from.w - to.w) < 0.5 && Math.abs(from.h - to.h) < 0.5) return
+    const ghost = h('span', { class: 'ui-lang-glide', 'aria-hidden': 'true' })
+    if (typeof ghost.animate !== 'function') return
+    const sx = from.w / to.w
+    const sy = to.h > 0 && from.h > 0 ? from.h / to.h : 1
+    ghost.style.width = to.w + 'px'
+    if (to.h > 0) ghost.style.height = to.h + 'px'
+    next.setAttribute('data-gliding', '')
+    lb.append(ghost)
+    let anim
+    try {
+      anim = ghost.animate(
+        [
+          { transform: 'translate(' + from.x + 'px,' + from.y + 'px) scale(' + sx + ',' + sy + ')' },
+          { transform: 'translate(' + to.x + 'px,' + to.y + 'px) scale(1,1)' },
+        ],
+        { duration: 200, easing: LANG_GLIDE_EASE, fill: 'forwards' },
+      )
+    } catch {
+      next.removeAttribute('data-gliding')
+      ghost.remove()
+      return
+    }
+    const entry = { ghost, anim, target: next }
+    langGlide = entry
+    const done = () => {
+      if (langGlide !== entry) return
+      langGlide = null
+      next.removeAttribute('data-gliding')
+      ghost.remove()
+    }
+    if (anim) {
+      anim.onfinish = done
+      anim.oncancel = done
+      if (anim.finished && typeof anim.finished.then === 'function') anim.finished.then(done, done)
+    } else {
+      done()
+    }
+  }
   function renderTop() {
     const busy = S.loading
     const text = S.loading && !S.state ? t('top.loading') : busy ? t('top.refreshing') : S.loadedAt ? t('top.updated', { at: clock(S.loadedAt) }) : ''
@@ -295,13 +410,27 @@ const MAIN = String.raw`
     $('refresh').setAttribute('aria-label', t('top.refresh'))
     // The switch shows both languages and marks the one in use; clicking the other one switches.
     const lb = $('lang')
+    if (lb.dataset) lb.dataset.uiGlide = 'lang'
+    else lb.setAttribute?.('data-ui-glide', 'lang')
     lb.hidden = hostLang
     lb.setAttribute('aria-label', t('top.language'))
     lb.title = t('top.language')
+    const prev = lb.querySelector
+      ? lb.querySelector('.ui-lang-item[aria-current="true"]')
+      : ['en', 'zh'].map((c) => $('lang-' + c)).find((el) => el?.getAttribute?.('aria-current') === 'true') || null
+    const next = $('lang-' + lang)
+    const switched = Boolean(prev && next && prev !== next)
+    let from = null
+    if (switched) {
+      const live = langGlide?.ghost?.getBoundingClientRect?.()
+      const fr = live && live.width > 0 ? live : prev.getBoundingClientRect?.()
+      from = rectInContainer(fr, lb, lb.getBoundingClientRect?.())
+    }
     for (const code of ['en', 'zh']) {
       if (code === lang) $('lang-' + code).setAttribute('aria-current', 'true')
       else $('lang-' + code).removeAttribute('aria-current')
     }
+    if (switched) glideLang(lb, from, next)
     const tb = $('theme')
     tb.hidden = BOOT.colorScheme !== 'auto'
     setKids(tb, icon(prefs.theme === 'light' ? 'sun' : prefs.theme === 'dark' ? 'moon' : 'monitor'))
