@@ -1,6 +1,6 @@
 # ADR 0003: Add missing Desktops and remove empty extra ones through Mission Control
 
-Date: 2026-10-08 · Status: accepted · Amends ADR-0001 ("Desktops are not created")
+Date: 2026-10-08 · Status: accepted · Amends ADR-0001 ("Desktops are not created"); amended by ADR-0006 (batched per-Display Mission Control session)
 
 ## Context
 

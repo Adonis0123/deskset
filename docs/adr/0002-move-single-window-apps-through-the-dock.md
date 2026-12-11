@@ -1,6 +1,6 @@
 # ADR 0002: Move a Misplaced Window through the Dock when its app has one window
 
-Date: 2026-10-08 · Status: accepted · Amends ADR-0001 ("Apply opens, it never moves")
+Date: 2026-10-08 · Status: accepted · Amends ADR-0001 ("Apply opens, it never moves"); amended by ADR-0006 (direct per-window move first, Dock as fallback)
 
 ## Context
 
