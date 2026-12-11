@@ -2,7 +2,7 @@
 -- Work that makes macOS switch Desktops runs on the next run-loop turn, so `hs -c` never waits on an animation
 -- (a blocking call there hangs the IPC). Reading the desk is not done here: on macOS 27 Hammerspoon cannot see
 -- windows on other Desktops, so the CLI reads them with native/desk-read.swift.
-local M = { version = 1 }
+local M = { version = 2 }
 
 local home, restoreTimer
 
@@ -58,12 +58,12 @@ function M.maximize(id)
   return "ok"
 end
 
--- Polls `get` every 100 ms for up to `ms`; its first non-nil result, or nil.
+-- Polls `get` every 25 ms for up to `ms`; its first non-nil result, or nil.
 local function waitFor(ms, get)
-  for _ = 1, math.ceil(ms / 100) do
+  for _ = 1, math.ceil(ms / 25) do
     local v = get()
     if v ~= nil then return v end
-    hs.timer.usleep(100000)
+    hs.timer.usleep(25000)
   end
 end
 
@@ -146,11 +146,14 @@ local function missionControlGroup(screen)
   end
 end
 
--- Adds or removes a Desktop in Mission Control's Spaces Bar (ADR-0003). The CLI opens Mission Control first and
--- closes it after. `op` "add" presses the + button; "remove" removes Desktop `index` of `count`, refusing when the
--- bar lists another number of Spaces (a full-screen app has its own). The Desktop list appears only while the mouse
--- is over the top of the Display, so the mouse goes there and back.
-function M.spacesBar(uuid, op, index, count)
+-- Adds or removes one or more Desktops in Mission Control's Spaces Bar (ADR-0003, ADR-0006). The CLI opens Mission
+-- Control first and closes it after. `op` "add" presses the + button `batch` times (default 1); "remove" removes
+-- `batch` trailing Desktops starting from `index` down to `index - batch + 1` of `count`, refusing when the bar
+-- lists another number of Spaces (a full-screen app has its own). The Desktop list appears only while the mouse is
+-- over the top of the Display, so the mouse goes there and back.
+function M.spacesBar(uuid, op, index, count, batch)
+  local n = tonumber(batch) or 1
+  if n < 1 then return "ok" end
   local s = screenFor(uuid)
   if not s then return "no-display" end
   local f = s:fullFrame()
@@ -181,14 +184,25 @@ function M.spacesBar(uuid, op, index, count)
   end
   if not found then return done("no-spaces-bar") end
   if op == "add" then
-    found.add:performAction("AXPress")
+    for k = 1, n do
+      if k > 1 then hs.timer.usleep(120000) end
+      found.add:performAction("AXPress")
+    end
     return done("ok")
   end
   local buttons = children(found.list)
   if #buttons ~= count then return done("spaces-differ") end
-  local b = buttons[index]
-  if not b then return done("bad-index") end
-  b:performAction("AXRemoveDesktop")
+  if index < n or index > #buttons then return done("bad-index") end
+  for k = 0, n - 1 do
+    if k > 0 then
+      hs.timer.usleep(150000)
+      local refreshed = find()
+      buttons = refreshed and children(refreshed.list) or {}
+    end
+    local b = buttons[index - k]
+    if not b then return done("bad-index") end
+    b:performAction("AXRemoveDesktop")
+  end
   return done("ok")
 end
 

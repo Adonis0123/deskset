@@ -1,4 +1,4 @@
-// The Swift helpers in native/, each compiled once per source version into the cache directory.
+// The native helpers in native/ (.swift or .m), each compiled once per source version into the cache directory.
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -31,39 +31,65 @@ export function cacheDir(env: Env): string {
   return resolvePaths(env).cacheDir
 }
 
-/** Compiles one Swift source into `output`; tests pass a fake. */
+/** Compiles one native source into `output`; tests pass a fake. */
 export type Compile = (source: string, output: string) => Promise<void>
 
 const swiftc: Compile = async (source, output) => {
   await runFile('swiftc', ['-O', '-o', output, source], 180_000)
 }
 
+const clangObjC: Compile = async (source, output) => {
+  await runFile('clang', ['-O2', '-fobjc-arc', '-framework', 'Cocoa', '-o', output, source], 180_000)
+}
+
+/** Resolves a helper's source file under native/ (.swift preferred, else .m). */
+function resolveSource(name: string): { source: string; tool: 'swiftc' | 'clang'; defaultCompile: Compile } {
+  const swift = packageFile('native', `${name}.swift`)
+  if (existsSync(swift)) return { source: swift, tool: 'swiftc', defaultCompile: swiftc }
+  const objc = packageFile('native', `${name}.m`)
+  if (existsSync(objc)) return { source: objc, tool: 'clang', defaultCompile: clangObjC }
+  return { source: swift, tool: 'swiftc', defaultCompile: swiftc }
+}
+
 /** Source hash per helper name, read once per process. */
-const hashes = new Map<string, string>()
-/** Builds in progress by target path, so concurrent callers in one process share one swiftc run. */
+const hashes = new Map<
+  string,
+  { source: string; hash: string; tool: 'swiftc' | 'clang'; defaultCompile: Compile }
+>()
+/** Builds in progress by target path, so concurrent callers in one process share one compiler run. */
 const building = new Map<string, Promise<string>>()
 
-/** The compiled binary of native/<name>.swift, building it with swiftc on first use. */
-export async function nativeBinary(env: Env, name: string, compile: Compile = swiftc): Promise<string> {
-  const source = packageFile('native', `${name}.swift`)
-  let hash = hashes.get(name)
-  if (!hash) {
-    hash = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)
-    hashes.set(name, hash)
+/** The compiled binary of native/<name>.{swift,m}, building it on first use. */
+export async function nativeBinary(env: Env, name: string, compile?: Compile): Promise<string> {
+  let meta = hashes.get(name)
+  if (!meta) {
+    const resolved = resolveSource(name)
+    const hash = createHash('sha256').update(readFileSync(resolved.source)).digest('hex').slice(0, 12)
+    meta = { ...resolved, hash }
+    hashes.set(name, meta)
   }
   const cache = cacheDir(env)
-  const target = join(cache, `${name}-${hash}`)
+  const target = join(cache, `${name}-${meta.hash}`)
   if (existsSync(target)) return target
   // No await between this lookup and the set below, so two callers cannot both start a build.
   let pending = building.get(target)
   if (!pending) {
-    pending = build(name, source, cache, target, compile).finally(() => building.delete(target))
+    pending = build(name, meta.source, meta.tool, cache, target, compile ?? meta.defaultCompile).finally(() =>
+      building.delete(target),
+    )
     building.set(target, pending)
   }
   return pending
 }
 
-async function build(name: string, source: string, cache: string, target: string, compile: Compile) {
+async function build(
+  name: string,
+  source: string,
+  tool: 'swiftc' | 'clang',
+  cache: string,
+  target: string,
+  compile: Compile,
+) {
   await mkdir(cache, { recursive: true })
   // Unique per build, so another deskset process building the same helper never writes the same file.
   const tmp = `${target}.${process.pid}-${randomBytes(4).toString('hex')}.tmp`
@@ -72,8 +98,8 @@ async function build(name: string, source: string, cache: string, target: string
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => undefined)
     throw new UserError(
-      `could not build ${name} with swiftc (${(err as Error).message.split('\n')[0]}); install the Xcode Command Line Tools with \`xcode-select --install\``,
-      { code: 'swiftc' },
+      `could not build ${name} with ${tool} (${(err as Error).message.split('\n')[0]}); install the Xcode Command Line Tools with \`xcode-select --install\``,
+      { code: tool },
     )
   }
   await rename(tmp, target)

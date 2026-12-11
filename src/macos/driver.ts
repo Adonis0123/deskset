@@ -1,5 +1,5 @@
-// The real DeskDriver (spec §4): reads with desk-read, switches, fills and moves through Hammerspoon, opens with
-// `open`.
+// The real DeskDriver (spec §4, ADR-0006): reads with desk-read (--daemon), moves windows directly with desk-move
+// (--daemon) when available, switches/fills/falls back to Dock Assign To through Hammerspoon, opens with `open`.
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { CHROMIUM, CHROMIUM_DATA } from '../core/browsers.ts'
 import type { Env } from '../core/paths.ts'
 import type { Clock, DeskDriver, DeskState, Placement } from '../core/types.ts'
+import { createDeskMover, type DeskMover } from './desk-move.ts'
 import { readDesk } from './desk-read.ts'
 import { hsEval, luaString } from './hammerspoon.ts'
 
@@ -15,17 +16,32 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** How long one Ctrl+←/→ may take before `step` gives up (the slide animation is about half a second). */
 const STEP_TIMEOUT_MS = 2000
 
+/** How often to poll while waiting for a Ctrl+←/→ slide to register (backed by ~5 ms daemon desk-read). */
+const STEP_POLL_MS = 25
+
 /** How long the Dock may take to move a window after it was assigned (ADR-0002). */
 const MOVE_TIMEOUT_MS = 3000
+
+/** How often to poll while waiting for a Dock Assign To move to land. */
+const MOVE_POLL_MS = 50
 
 /** How long Mission Control stays open after a Desktop change, so the change is not undone (ADR-0003). */
 const MISSION_CONTROL_SETTLE_MS = 1500
 
-/** How long Mission Control may take to add or remove a Desktop (ADR-0003). */
+/** How long to let Mission Control close before the next read or key press (ADR-0003). */
+const MISSION_CONTROL_CLOSE_MS = 700
+
+/** How long Mission Control may take to add or remove Desktops (ADR-0003). */
 const DESKTOPS_TIMEOUT_MS = 4000
+
+/** How often to poll after closing Mission Control until the new Space list settles. */
+const DESKTOPS_POLL_MS = 80
 
 /** How often clearing a Dock assignment is tried: right after a move the Dock menu sometimes does not open. */
 const CLEAR_TRIES = 3
+
+/** Delay before retrying a Dock menu clear that hit `no-menu`. */
+const CLEAR_RETRY_MS = 500
 
 /** What deskset.lua's `spacesBar` answers, as the reason a Desktop was not added or removed. */
 export function spacesBarError(answer: string): string {
@@ -139,64 +155,73 @@ export interface DriverDeps {
   /** Runs Lua in Hammerspoon and returns its answer (`hs -c`). */
   hs?: (lua: string, timeoutS?: number) => Promise<string>
   read?: () => Promise<DeskState>
+  mover?: DeskMover
   clock?: Clock
+  /** Runs `open <args>`; tests can replace this to avoid launching Mission Control or apps. */
+  openCmd?: (args: string[]) => Promise<void>
 }
 
 export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
   const home = env.HOME || homedir()
   const hs = deps.hs ?? ((lua: string, timeoutS?: number) => hsEval(env, lua, timeoutS))
   const read = deps.read ?? (() => readDesk(env))
+  const mover = deps.mover ?? createDeskMover(env)
   const clock = deps.clock ?? { now: () => Date.now(), sleep }
+  const runOpen = deps.openCmd ?? open
   const expect = async (lua: string, what: string) => {
     const r = await hs(lua)
     if (r !== 'ok') throw new Error(`${what}: Hammerspoon answered "${r}"`)
   }
   /**
-   * Opens Mission Control, runs one Spaces Bar change, closes Mission Control again in every case, then waits until
-   * `done` holds for the Display's space ids. Closing it while the change still animates undoes a removal, so it
-   * stays open a moment first (1.5 s was enough in every run on macOS 27.0.1).
+   * Opens Mission Control, runs one or more Spaces Bar changes (`batch`), closes Mission Control again in every
+   * case, then waits until `done` holds for the Display's space ids. Closing it while the change still animates
+   * undoes a removal, so it stays open a moment first (ADR-0003, ADR-0006).
    */
   const spacesBar = async (
     uuid: string,
     op: 'add' | 'remove',
     index: number,
     count: number,
+    batch: number,
     done: (ids: number[]) => boolean,
-  ) => {
-    await open(['-a', 'Mission Control'])
+  ): Promise<number[]> => {
+    await runOpen(['-a', 'Mission Control'])
     let answer = ''
     try {
-      answer = await hs(
-        `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count})`,
-        10,
-      )
+      const lua =
+        batch > 1
+          ? `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count}, ${batch})`
+          : `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count})`
+      answer = await hs(lua, 10 + batch)
       if (answer === 'ok') await clock.sleep(MISSION_CONTROL_SETTLE_MS)
     } finally {
       await hs('return deskset.closeMissionControl()').catch(() => '')
       // Let Mission Control close before the next read or key press.
-      await clock.sleep(700)
+      await clock.sleep(MISSION_CONTROL_CLOSE_MS)
     }
     if (answer !== 'ok') throw new Error(spacesBarError(answer))
     const deadline = clock.now() + DESKTOPS_TIMEOUT_MS
+    let lastIds: number[] = []
     for (;;) {
       const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
-      if (done(d.desktops.map((desk) => desk.spaceId))) return
+      lastIds = d.desktops.map((desk) => desk.spaceId)
+      if (done(lastIds)) return lastIds
       if (clock.now() >= deadline)
         throw new Error(`Mission Control did not ${op} the Desktop within ${DESKTOPS_TIMEOUT_MS / 1000} s`)
-      await clock.sleep(250)
+      await clock.sleep(DESKTOPS_POLL_MS)
     }
   }
   const current = async (uuid: string) => (await read()).displays.find((d) => d.uuid === uuid)?.currentSpaceId
   return {
     readState: read,
     focusDisplay: (uuid) => expect(`return deskset.focusDisplay(${luaString(uuid)})`, 'focus display'),
-    async step(uuid, direction) {
-      const before = await current(uuid)
+    async step(uuid, direction, knownSpaceId) {
+      const before = knownSpaceId ?? (await current(uuid))
       await expect(`return deskset.step(${luaString(uuid)}, ${luaString(direction)})`, `Ctrl+${direction}`)
       const deadline = clock.now() + STEP_TIMEOUT_MS
       while (clock.now() < deadline) {
-        await clock.sleep(100)
+        await clock.sleep(STEP_POLL_MS)
         if ((await current(uuid)) !== before) {
           // Let the slide finish before anything opens, or the window can land on the Desktop being left.
           await clock.sleep(350)
@@ -213,9 +238,20 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
         await safari(make)
         return
       }
-      await open(openArgs(p, home, lastProfile(p.app, home)))
+      await runOpen(openArgs(p, home, lastProfile(p.app, home)))
     },
     maximize: (id) => expect(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
+    fitWindow: (id, uuid) =>
+      expect(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fill the screen'),
+    canMoveDirectly: () => mover.probe(),
+    async moveWindowToSpace(windowId, spaceId) {
+      const r = await mover.move(windowId, spaceId)
+      if (r.ok) return
+      const err = new Error(
+        r.detail ? `direct move failed (${r.reason}: ${r.detail})` : `direct move failed (${r.reason})`,
+      )
+      throw Object.assign(err, { code: r.reason })
+    },
     async moveWindow(windowId, app, uuid) {
       const state = await read()
       const n = state.displays.findIndex((d) => d.uuid === uuid) + 1
@@ -231,7 +267,7 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       const deadline = clock.now() + MOVE_TIMEOUT_MS
       try {
         while (!arrived && clock.now() < deadline) {
-          await clock.sleep(200)
+          await clock.sleep(MOVE_POLL_MS)
           const d = (await read()).displays.find((x) => x.uuid === uuid)
           const here = d?.desktops.find((desk) => desk.spaceId === d.currentSpaceId)
           arrived = here?.windows.some((w) => w.id === windowId) ?? false
@@ -243,7 +279,7 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       // sometimes does not open (`no-menu`), so that is tried again.
       let cleared = ''
       for (let i = 0; i < CLEAR_TRIES; i++) {
-        if (i > 0) await clock.sleep(500)
+        if (i > 0) await clock.sleep(CLEAR_RETRY_MS)
         cleared = await assign(0).catch((err: unknown) => String(err))
         if (cleared !== 'no-menu') break
       }
@@ -266,14 +302,43 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
       const before = d.desktops.length
-      await spacesBar(uuid, 'add', 0, before, (ids) => ids.length > before)
+      await spacesBar(uuid, 'add', 0, before, 1, (ids) => ids.length > before)
+    },
+    async addDesktops(uuid, count) {
+      if (count <= 0) return 0
+      const d = (await read()).displays.find((x) => x.uuid === uuid)
+      if (!d) throw new Error('the Display was disconnected')
+      const before = d.desktops.length
+      const after = await spacesBar(uuid, 'add', 0, before, count, (ids) => ids.length >= before + count)
+      return Math.max(0, after.length - before)
     },
     async removeDesktop(uuid, spaceId) {
       const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
       const index = d.desktops.findIndex((desk) => desk.spaceId === spaceId) + 1
       if (index === 0) return
-      await spacesBar(uuid, 'remove', index, d.desktops.length, (ids) => !ids.includes(spaceId))
+      await spacesBar(uuid, 'remove', index, d.desktops.length, 1, (ids) => !ids.includes(spaceId))
+    },
+    async removeDesktops(uuid, spaceIds) {
+      if (spaceIds.length === 0) return 0
+      const d = (await read()).displays.find((x) => x.uuid === uuid)
+      if (!d) throw new Error('the Display was disconnected')
+      const total = d.desktops.length
+      // Recheck against fresh state that every requested Desktop is still at the trailing end, empty, and not
+      // currently shown (AGENTS.md invariant). Stop at the first unsafe Desktop instead of removing past it.
+      const safe: number[] = []
+      for (let i = 0; i < spaceIds.length && total - 1 - i >= 0; i++) {
+        const desk = d.desktops[total - 1 - i]!
+        if (desk.spaceId !== spaceIds[i] || desk.windows.length > 0 || desk.spaceId === d.currentSpaceId)
+          break
+        safe.push(desk.spaceId)
+      }
+      if (safe.length === 0) return 0
+      const wanted = new Set(safe)
+      const after = await spacesBar(uuid, 'remove', total, total, safe.length, (ids) =>
+        ids.every((id) => !wanted.has(id)),
+      )
+      return safe.filter((id) => !after.includes(id)).length
     },
     notify: (title, body) =>
       expect(`return deskset.notify(${luaString(title)}, ${luaString(body)})`, 'notify'),

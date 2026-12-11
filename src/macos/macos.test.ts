@@ -6,11 +6,13 @@ import { describe, it } from 'node:test'
 import { UserError } from '../core/errors.ts'
 import type { DeskState } from '../core/types.ts'
 import { fakeClock, win } from '../testing/fake-desk.ts'
+import { createDeskMover } from './desk-move.ts'
 import { readDesk } from './desk-read.ts'
 import { createDriver, lastProfile, openArgs, safari } from './driver.ts'
 import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
 import { nativeBinary, runFile } from './native.ts'
+import { LineWorker } from './worker.ts'
 
 async function withTemp(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), 'deskset-macos-'))
@@ -451,5 +453,150 @@ describe('Safari', () => {
         return true
       })
     })
+  })
+})
+
+describe('LineWorker, DeskMover and batched Mission Control', () => {
+  it('reuses one daemon process across requests, recovers after crash and honors timeouts', async () => {
+    await withTemp(async (dir) => {
+      const daemon = await stub(
+        dir,
+        'echo-daemon',
+        [
+          'while IFS= read -r line; do',
+          '  if [ "$line" = "quit" ]; then exit 0; fi',
+          '  if [ "$line" = "crash" ]; then exit 42; fi',
+          '  if [ "$line" = "hang" ]; then sleep 5; fi',
+          '  printf "%s:%s\\n" "$$" "$line"',
+          'done',
+        ].join('\n'),
+      )
+      const w = new LineWorker(daemon, [], 5_000)
+      try {
+        const a = await w.request('one', 2_000)
+        const b = await w.request('two', 2_000)
+        assert.equal(a.split(':')[0], b.split(':')[0], 'same daemon PID reused across requests')
+        assert.equal(a.split(':')[1], 'one')
+        assert.equal(b.split(':')[1], 'two')
+
+        await assert.rejects(w.request('crash', 2_000), /exited \(42\)/)
+        const c = await w.request('after-crash', 2_000)
+        assert.equal(c.split(':')[1], 'after-crash')
+        assert.notEqual(c.split(':')[0], a.split(':')[0], 'respawned fresh daemon after crash')
+
+        await assert.rejects(w.request('hang', 120), /did not finish within 0\.12 s/)
+        const d = await w.request('after-timeout', 2_000)
+        assert.equal(d.split(':')[1], 'after-timeout')
+
+        const inFlight = w.request('hang', 10_000)
+        const queued = w.request('queued', 10_000)
+        w.close()
+        await assert.rejects(inFlight, /worker closed/)
+        await assert.rejects(queued, /worker closed/)
+      } finally {
+        w.close()
+      }
+    })
+  })
+
+  it('probes and moves via DeskMover and caches unsupported hosts', async () => {
+    const sent: string[] = []
+    const okMover = createDeskMover(
+      {},
+      {
+        request: async (line) => {
+          sent.push(line)
+          return line === 'probe' ? '{"supported":true}' : '{"ok":true}'
+        },
+      },
+    )
+    assert.equal(await okMover.probe(), true)
+    assert.equal(await okMover.probe(), true)
+    assert.deepEqual(await okMover.move(42, 7), { ok: true })
+    assert.deepEqual(sent, ['probe', 'move 42 7 1000'])
+
+    const unsupSent: string[] = []
+    const unsupMover = createDeskMover(
+      {},
+      {
+        request: async (line) => {
+          unsupSent.push(line)
+          return '{"ok":false,"reason":"unsupported"}'
+        },
+      },
+    )
+    assert.deepEqual(await unsupMover.move(42, 7), { ok: false, reason: 'unsupported' })
+    assert.deepEqual(await unsupMover.move(43, 8), { ok: false, reason: 'unsupported' })
+    assert.equal(unsupSent.length, 1, 'caches unsupported after first refusal')
+  })
+
+  it('batches addDesktops and removeDesktops in a single Mission Control open/close', async () => {
+    const spaces = [11, 12]
+    const opens: string[][] = []
+    const luaCalls: string[] = []
+    const driver = createDriver(
+      {},
+      {
+        clock: fakeClock(),
+        openCmd: async (args) => {
+          opens.push(args)
+        },
+        read: async () => ({
+          displays: [
+            {
+              uuid: 'A',
+              name: 'A',
+              builtIn: true,
+              currentSpaceId: 11,
+              desktops: spaces.map((spaceId) => ({ spaceId, windows: [] })),
+            },
+          ],
+        }),
+        hs: async (lua) => {
+          luaCalls.push(lua)
+          if (lua.includes('spacesBar("A", "add", 0, 2, 3)')) spaces.push(13, 14, 15)
+          if (lua.includes('spacesBar("A", "remove", 5, 5, 2)')) spaces.splice(3, 2)
+          return 'ok'
+        },
+      },
+    )
+    assert.equal(await driver.addDesktops!('A', 3), 3)
+    assert.equal(await driver.removeDesktops!('A', [15, 14]), 2)
+    assert.equal(opens.length, 2, 'one Mission Control open for add batch, one for remove batch')
+    assert.deepEqual(spaces, [11, 12, 13])
+    assert.ok(luaCalls.some((c) => c.includes('spacesBar("A", "add", 0, 2, 3)')))
+    assert.ok(luaCalls.some((c) => c.includes('spacesBar("A", "remove", 5, 5, 2)')))
+  })
+
+  it('rechecks fresh state in removeDesktops and stops before a trailing Desktop that gained a window or is current', async () => {
+    const spaces = [
+      { spaceId: 11, windows: [] as ReturnType<typeof win>[] },
+      { spaceId: 12, windows: [] as ReturnType<typeof win>[] },
+      { spaceId: 13, windows: [win(7, 'com.example.app')] },
+      { spaceId: 14, windows: [] as ReturnType<typeof win>[] },
+    ]
+    const luaCalls: string[] = []
+    const driver = createDriver(
+      {},
+      {
+        clock: fakeClock(),
+        openCmd: async () => {},
+        read: async () => ({
+          displays: [{ uuid: 'A', name: 'A', builtIn: true, currentSpaceId: 11, desktops: spaces }],
+        }),
+        hs: async (lua) => {
+          luaCalls.push(lua)
+          if (lua.includes('spacesBar("A", "remove", 4, 4)')) spaces.splice(3, 1)
+          return 'ok'
+        },
+      },
+    )
+    // Caller asks to remove [14, 13], but 13 now has a window: only 14 may be removed, never 13.
+    assert.equal(await driver.removeDesktops!('A', [14, 13]), 1)
+    assert.deepEqual(
+      spaces.map((d) => d.spaceId),
+      [11, 12, 13],
+    )
+    assert.ok(luaCalls.some((c) => c.includes('spacesBar("A", "remove", 4, 4)')))
   })
 })

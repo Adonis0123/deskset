@@ -45,6 +45,9 @@ export function hsError(
   )
 }
 
+/** Matches `M.version` in hammerspoon/deskset.lua; bumping triggers automatic hot-reload in running Hammerspoon. */
+const DESKSET_LUA_VERSION = 2
+
 /**
  * Runs Lua in Hammerspoon and returns what it returned, as text. deskset.lua is loaded on first use, so the
  * driver works before `deskset install`; only `require("hs.ipc")` in init.lua is needed for `hs` to connect.
@@ -62,7 +65,9 @@ export function hsEval(env: Env, lua: string, timeoutS = 5): Promise<string> {
     )
   const cli = join(app, 'Contents', 'Frameworks', 'hs', 'hs')
   const module = packageFile('hammerspoon', 'deskset.lua')
-  const code = `deskset = deskset or dofile(${luaString(module)})\n${lua}`
+  // Reload deskset.lua if an older version is still resident in Hammerspoon, keeping hotkey and running task intact.
+  const load = `if not deskset or (deskset.version or 0) < ${DESKSET_LUA_VERSION} then local o, t = deskset and deskset.opts, deskset and deskset.task; if deskset and deskset.hotkey then deskset.hotkey:delete() end; deskset = dofile(${luaString(module)}); if t then deskset.task = t end; if o then deskset.start(o) end end`
+  const code = `${load}\n${lua}`
   return new Promise((resolve, reject) => {
     const child = execFile(
       cli,
@@ -97,5 +102,34 @@ export function createHammerspoonProbe(env: Env): HammerspoonProbe {
       }
     },
     accessibility: async () => (await hsEval(env, 'return deskset.accessibility()', 3)) === 'yes',
+    // One `hs -c` checks running, IPC and Accessibility together for Doctor (ADR-0006); `pgrep` runs only when IPC
+    // fails so healthy calls avoid a ~30 ms blocking `pgrep` subprocess.
+    check: async () => {
+      try {
+        const answer = await hsEval(env, 'return deskset.accessibility()', 3)
+        return { running: true, ipc: true, accessibility: answer === 'yes' }
+      } catch (err) {
+        if (
+          err instanceof UserError &&
+          (err.code === 'hammerspoon-ipc' || err.code === 'hammerspoon-missing')
+        ) {
+          const isRunning = await new Promise<boolean>((resolve) => {
+            execFile('pgrep', ['-x', 'Hammerspoon'], { timeout: 3000 }, (e) => resolve(!e))
+          })
+          return { running: isRunning, ipc: false, accessibility: false }
+        }
+        // A Lua error while loading/calling deskset.lua belongs under `hammerspoon.ipc` (reinstall / Reload Config),
+        // matching the previous two-step `ipc()` probe instead of misreporting Accessibility.
+        if (err instanceof UserError && err.code === 'hammerspoon-lua') {
+          return { running: true, ipc: false, accessibility: false, error: err.message }
+        }
+        return {
+          running: true,
+          ipc: true,
+          accessibility: false,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      }
+    },
   }
 }

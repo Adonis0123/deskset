@@ -71,14 +71,29 @@ export interface DeskDriver {
   readState(): Promise<DeskState>
   focusDisplay(uuid: string): Promise<void>
   /** Presses Ctrl+←/→ once and waits until `currentSpaceId` changes or a timeout passes. */
-  step(uuid: string, direction: 'left' | 'right'): Promise<void>
+  step(uuid: string, direction: 'left' | 'right', currentSpaceId?: number): Promise<void>
   open(placement: Placement): Promise<void>
   maximize(windowId: number): Promise<void>
+  /**
+   * Fits a visible window to `displayUuid`'s frame without switching Desktops (ADR-0006), used before moving a
+   * newly opened single-Placement window to a non-current Space on another Display.
+   */
+  fitWindow?(windowId: number, displayUuid: string): Promise<void>
   /**
    * Moves a window Apply just opened from another Display's current Desktop to the current Desktop of the Display
    * `uuid`. A browser opens its new window on the Display of its last active window, not where Apply asked.
    */
   bringToDisplay(windowId: number, uuid: string): Promise<void>
+  /**
+   * Whether `moveWindowToSpace` is supported on this host (ADR-0006). When absent or false, Apply uses the
+   * Desktop-switching path.
+   */
+  canMoveDirectly?(): Promise<boolean>
+  /**
+   * Moves a single window directly to `spaceId` without switching Desktops or touching other windows of its app
+   * (ADR-0006). Throws an error with `code: 'unsupported'` when the host cannot perform bridged moves.
+   */
+  moveWindowToSpace?(windowId: number, spaceId: number, displayUuid: string): Promise<void>
   /**
    * Moves the window `windowId` of `app` to the Desktop the Display `uuid` shows now (ADR-0002): assigns the app to
    * it in the Dock's Assign To menu, waits for the window, then sets the assignment back to None in every case.
@@ -90,11 +105,15 @@ export interface DeskDriver {
   moveWindow(windowId: number, app: string, uuid: string): Promise<string | undefined>
   /** Adds one Desktop after the Display's last in Mission Control and waits until it is there (ADR-0003). */
   addDesktop(uuid: string): Promise<void>
+  /** Adds `count` Desktops in one Mission Control session (ADR-0006); returns how many were added. */
+  addDesktops?(uuid: string, count: number): Promise<number>
   /**
    * Removes the Desktop `spaceId` of the Display in Mission Control and waits until it is gone (ADR-0003). Its
    * windows would go to another Desktop, so Apply calls it only for an empty Desktop past the Layout's.
    */
   removeDesktop(uuid: string, spaceId: number): Promise<void>
+  /** Removes trailing empty Desktops `spaceIds` (last first) in one Mission Control session (ADR-0006). */
+  removeDesktops?(uuid: string, spaceIds: readonly number[]): Promise<number>
   notify(title: string, body: string): Promise<void>
 }
 
@@ -225,6 +244,8 @@ export interface HammerspoonProbe {
   /** True when `hs -c` reaches Hammerspoon and deskset.lua is loaded. */
   ipc(): Promise<boolean>
   accessibility(): Promise<boolean>
+  /** Optional single-call check combining `running`, `ipc` and `accessibility` to save `pgrep` and one `hs` spawn (ADR-0006). */
+  check?(): Promise<{ running: boolean; ipc: boolean; accessibility: boolean; error?: string }>
 }
 
 /**

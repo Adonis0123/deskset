@@ -46,6 +46,10 @@ export interface FakeDeskOptions {
   desktopsFail?: string[]
   /** Uuid of the Display whose current Desktop gets every new window, as a browser does; default the focused one. */
   openOn?: string
+  /** Opt-in ADR-0006 direct move capability: true succeeds, 'unsupported' probes false, 'fail' throws on move. */
+  directMove?: boolean | 'unsupported' | 'fail' | 'throw-unsupported'
+  /** Opt-in ADR-0006 batched Mission Control addDesktops/removeDesktops support. */
+  batchDesktops?: boolean
 }
 
 export function win(id: number, app: string, extra: Partial<DeskWindow> = {}): DeskWindow {
@@ -74,7 +78,65 @@ export class FakeDesk implements DeskDriver {
       desktops: d.desktops.map((desk) => ({ ...desk, windows: [...desk.windows] })),
     }))
     this.focused = this.displays[0]?.uuid
+    if (opts.directMove !== undefined) {
+      this.canMoveDirectly = async () => opts.directMove !== 'unsupported'
+      this.fitWindow = async (windowId: number, uuid: string) => {
+        this.calls.push(`fit ${windowId} ${uuid}`)
+        if (this.opts.fitFails) throw new Error('no-window')
+      }
+      this.moveWindowToSpace = async (windowId: number, spaceId: number, uuid: string) => {
+        this.calls.push(`direct-move ${windowId} ${spaceId}`)
+        if (opts.directMove === 'throw-unsupported') {
+          throw Object.assign(new Error('direct move failed (unsupported)'), { code: 'unsupported' })
+        }
+        if (opts.directMove === 'fail') throw new Error('direct move failed (timeout)')
+        const targetDisplay = this.display(uuid)
+        const targetDesk = targetDisplay.desktops.find((d) => d.spaceId === spaceId)
+        if (!targetDesk) throw new Error(`fake: no space ${spaceId} on ${uuid}`)
+        for (const d of this.displays)
+          for (const desk of d.desktops) {
+            const i = desk.windows.findIndex((w) => w.id === windowId)
+            if (i < 0) continue
+            const [w] = desk.windows.splice(i, 1)
+            targetDesk.windows.push(w!)
+            return
+          }
+        throw new Error(`fake: no window ${windowId}`)
+      }
+    }
+    if (opts.batchDesktops) {
+      this.addDesktops = async (uuid: string, count: number) => {
+        this.calls.push(`add desktops ${uuid} ${count}`)
+        if (this.opts.desktopsFail?.includes(uuid)) throw new Error('Mission Control did not answer')
+        const d = this.display(uuid)
+        for (let i = 0; i < count; i++) {
+          const top = Math.max(0, ...this.displays.flatMap((x) => x.desktops.map((desk) => desk.spaceId)))
+          d.desktops.push({ spaceId: top + 1, windows: [] })
+        }
+        return count
+      }
+      this.removeDesktops = async (uuid: string, spaceIds: readonly number[]) => {
+        this.calls.push(`remove desktops ${uuid} ${spaceIds.join(',')}`)
+        if (this.opts.desktopsFail?.includes(uuid)) throw new Error('Mission Control did not answer')
+        const d = this.display(uuid)
+        let removed = 0
+        for (const spaceId of spaceIds) {
+          const i = d.desktops.findIndex((desk) => desk.spaceId === spaceId)
+          if (i < 0) continue
+          if (i < d.current) d.current--
+          d.desktops.splice(i, 1)
+          removed++
+        }
+        return removed
+      }
+    }
   }
+
+  canMoveDirectly?: () => Promise<boolean>
+  fitWindow?: (windowId: number, uuid: string) => Promise<void>
+  moveWindowToSpace?: (windowId: number, spaceId: number, uuid: string) => Promise<void>
+  addDesktops?: (uuid: string, count: number) => Promise<number>
+  removeDesktops?: (uuid: string, spaceIds: readonly number[]) => Promise<number>
 
   private display(uuid: string) {
     const d = this.displays.find((x) => x.uuid === uuid)
