@@ -1,13 +1,31 @@
-// Reads the desk with native/desk-read.swift. Reading needs no permission, so it works the same from the CLI, the
-// hotkey and a Portal.
+// Reads the desk with native/desk-read.swift (reused via `--daemon`, ADR-0006). Reading needs no permission, so
+// it works the same from the CLI, the hotkey and a Portal.
 import { UserError } from '../core/errors.ts'
 import type { Env } from '../core/paths.ts'
 import type { DeskState } from '../core/types.ts'
-import { nativeBinary, runFile } from './native.ts'
+import { nativeBinary } from './native.ts'
+import { LineWorker } from './worker.ts'
 
 export interface ReadDeskDeps {
   /** Runs the compiled desk-read and returns its stdout; tests pass a fake. */
   run?: () => Promise<Buffer>
+}
+
+const workers = new Map<string, LineWorker>()
+
+function workerFor(binary: string): LineWorker {
+  let w = workers.get(binary)
+  if (!w) {
+    w = new LineWorker(binary, ['--daemon'])
+    workers.set(binary, w)
+  }
+  return w
+}
+
+/** Closes any cached desk-read daemon workers (mainly for tests). */
+export function closeDeskReadWorkers(): void {
+  for (const w of workers.values()) w.close()
+  workers.clear()
 }
 
 function failed(reason: string): UserError {
@@ -19,7 +37,13 @@ function failed(reason: string): UserError {
 
 export async function readDesk(env: Env, deps: ReadDeskDeps = {}): Promise<DeskState> {
   // Building the reader fails with its own UserError (`swiftc`); only running it is wrapped here.
-  const run = deps.run ?? (async () => runFile(await nativeBinary(env, 'desk-read'), [], 10_000))
+  const run =
+    deps.run ??
+    (async () => {
+      const bin = await nativeBinary(env, 'desk-read')
+      const line = await workerFor(bin).request('read', 10_000)
+      return Buffer.from(line, 'utf8')
+    })
   let out: Buffer
   try {
     out = await run()
