@@ -181,6 +181,59 @@ describe('doctor', () => {
     const old = await runDoctor(input({ install: fakeInstall('outdated', 'installed') }))
     assert.match(old.findings.find((f) => f.id === 'install.init-lua')!.fix!, /update it/)
   })
+
+  it('uses combined Hammerspoon check() in one probe call without running pgrep when healthy', async () => {
+    let calls = 0
+    const hs = {
+      installed: () => true,
+      running: () => {
+        throw new Error('running() should not be called when check() is provided')
+      },
+      ipc: async () => {
+        throw new Error('ipc should not be called separately')
+      },
+      accessibility: async () => {
+        throw new Error('accessibility should not be called separately')
+      },
+      check: async () => {
+        calls++
+        return { running: true, ipc: true, accessibility: true }
+      },
+    }
+    const ok = await runDoctor(input({ hammerspoon: hs }))
+    assert.equal(calls, 1)
+    assert.equal(ok.findings[0]!.id, 'hammerspoon')
+    assert.equal(ok.findings[0]!.level, 'ok')
+
+    const notRunning = await runDoctor(
+      input({
+        hammerspoon: { ...hs, check: async () => ({ running: false, ipc: false, accessibility: false }) },
+      }),
+    )
+    assert.equal(notRunning.findings[0]!.id, 'hammerspoon.running')
+
+    const noIpc = await runDoctor(
+      input({
+        hammerspoon: {
+          ...hs,
+          check: async () => ({ running: true, ipc: false, accessibility: false, error: 'lua syntax error' }),
+        },
+      }),
+    )
+    assert.equal(noIpc.findings[0]!.id, 'hammerspoon.ipc')
+    assert.match(noIpc.findings[0]!.message, /lua syntax error/)
+
+    const axErr = await runDoctor(
+      input({
+        hammerspoon: {
+          ...hs,
+          check: async () => ({ running: true, ipc: true, accessibility: false, error: 'lua boom' }),
+        },
+      }),
+    )
+    assert.equal(axErr.findings[0]!.id, 'hammerspoon.accessibility')
+    assert.match(axErr.findings[0]!.message, /lua boom/)
+  })
 })
 
 describe('Mission Control settings', () => {
