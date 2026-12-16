@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
+import { withApplyLock } from '../macos/apply-lock.ts'
 import { UserError } from './errors.ts'
-import { APPLY_LOCK, withApplyLock } from './lock.ts'
+import { APPLY_LOCK } from './lock.ts'
 
 describe('withApplyLock', () => {
   let dir = ''
@@ -63,6 +64,22 @@ describe('withApplyLock', () => {
       { pid: 5, alive: () => false },
     )
     assert.equal(await exists(lockFile()), false)
+  })
+
+  it('keeps exclusive ownership even when the pid file is empty or evicted', async () => {
+    await withApplyLock(dir, async () => {
+      await writeFile(lockFile(), '')
+      await assert.rejects(
+        withApplyLock(dir, async () => {}),
+        { code: 'apply-running' },
+      )
+      await rm(lockFile())
+      await assert.rejects(
+        withApplyLock(dir, async () => {}),
+        { code: 'apply-running' },
+      )
+    })
+    assert.equal(await withApplyLock(dir, async () => 'next'), 'next')
   })
 
   it('replaces a lock left by a dead process or one it cannot read', async () => {

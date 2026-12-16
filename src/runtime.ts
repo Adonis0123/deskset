@@ -4,7 +4,6 @@ import { AT_LOGIN_TIMINGS, type AtLoginTimings, waitForReady } from './core/at-l
 import { type DoctorReport, runDoctor } from './core/doctor.ts'
 import { execCommand } from './core/exec.ts'
 import { type LayoutRead, readLayout, requireLayout, writeLayout } from './core/layout.ts'
-import { withApplyLock } from './core/lock.ts'
 import { type Env, type Paths, resolvePaths } from './core/paths.ts'
 import { plan } from './core/plan.ts'
 import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './core/settings.ts'
@@ -21,6 +20,7 @@ import type {
   Layout,
   Plan,
 } from './core/types.ts'
+import { withApplyLock } from './macos/apply-lock.ts'
 import * as macos from './macos/index.ts'
 
 export interface RuntimeDeps {

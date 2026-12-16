@@ -12,8 +12,9 @@ const HELP = `deskset — rebuild your macOS desk: Desktops per Display and the 
 Usage:
   deskset status                      compare the desk with the layout; changes nothing
   deskset apply [--dry-run] [--at-login]
-                                      open what is missing on its Desktop; never closes or moves
-                                      anything; --dry-run is the same as status
+                                      add missing Desktops, open missing apps and move misplaced
+                                      single-window apps. Only unused trailing Desktops may be
+                                      removed. Never closes apps. --dry-run is the same as status
   deskset snapshot [--display [<name|uuid>]] [--yes]
                                       write the connected Displays to the layout file, keeping
                                       the ones not connected (shows the changes first when the
@@ -87,8 +88,8 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
     )
     return 1
   }
-  const spec = COMMANDS[first]
-  const wantsJson = Boolean(spec?.flags.includes('json')) && rest.includes('--json')
+  const spec = Object.hasOwn(COMMANDS, first) ? COMMANDS[first] : undefined
+  const wantsJson = (!spec || spec.flags.includes('json')) && rest.includes('--json')
   const { parseArgs, UsageError } = await import('./args.ts')
   try {
     if (!spec) throw new UsageError(`unknown command "${first}"; run \`deskset --help\``)

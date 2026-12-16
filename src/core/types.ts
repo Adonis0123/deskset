@@ -98,11 +98,10 @@ export interface DeskDriver {
    * Moves the window `windowId` of `app` to the Desktop the Display `uuid` shows now (ADR-0002): assigns the app to
    * it in the Dock's Assign To menu, waits for the window, then sets the assignment back to None in every case.
    * The Dock moves every window of the app, so Apply calls it only for an app with one window. A window that came
-   * from another Display is also fitted to this one. Resolves once the window is there, with a note when it could
-   * not be fitted; throws when the app has a Dock assignment of its own, has no Dock icon, or the window did not
-   * arrive.
+   * from another Display is positioned here without resizing it. Resolves once the window is there, with a note
+   * if positioning failed. Refuses a changed target, pre-existing Dock assignment or missing Dock icon.
    */
-  moveWindow(windowId: number, app: string, uuid: string): Promise<string | undefined>
+  moveWindow(windowId: number, app: string, uuid: string, targetSpaceId?: number): Promise<string | undefined>
   /** Adds one Desktop after the Display's last in Mission Control and waits until it is there (ADR-0003). */
   addDesktop(uuid: string): Promise<void>
   /** Adds `count` Desktops in one Mission Control session (ADR-0006); returns how many were added. */
@@ -160,7 +159,7 @@ export interface PlacementResult<S extends string = PlacementStatus> {
   status: S
   /** The window that satisfies the Placement (`ok`, `opened`, `moved`) or sits elsewhere (`misplaced`). */
   windowId?: number
-  /** Where the Misplaced Window is. */
+  /** Observed location of a Misplaced Window or the sole unused candidate for a missing Desktop. */
   foundOn?: WindowLocation
   /** `misplaced` only: its app has no other window, so Apply moves it through the Dock (ADR-0002). */
   movable?: boolean

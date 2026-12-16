@@ -74,6 +74,14 @@ describe('page logic', () => {
     assert.deepEqual(statusChip(here, 'B').key, 'st.misplacedHere')
     assert.deepEqual(statusChip(here, 'B').vars, { desktop: 3 })
     assert.equal(statusChip(here, 'A').key, 'st.misplaced', 'another Display still names it')
+    const waiting = { ...here, status: 'desktop-missing' }
+    assert.deepEqual(statusChip(waiting, 'B'), {
+      key: 'st.misplacedHere',
+      vars: { desktop: 3 },
+      level: 'warn',
+      tip: 'stTip.desktopMissing',
+    })
+    assert.equal(statusChip(waiting, 'A').key, 'st.misplaced')
     assert.equal(chip('needs-new-window').tip, 'stTip.needsNewWindow')
     assert.equal(chip('misplaced').tip, 'stTip.misplaced')
     assert.equal(chip('misplaced', { movable: true }).tip, 'stTip.misplacedMovable')
@@ -116,6 +124,18 @@ describe('page logic', () => {
       ['sum.moved', 'sum.ok'],
     )
     assert.deepEqual(summaryParts({}), [])
+    assert.deepEqual(summaryParts({ 'desktop-missing': 3 }, 1), [
+      { key: 'sum.missingDesktops.one', vars: { n: 1 } },
+      { key: 'sum.desktopMissing', vars: { n: 3 } },
+    ])
+    assert.deepEqual(
+      summaryParts({ ok: 3 }, 2).map((p) => p.key),
+      ['sum.missingDesktops.other', 'sum.ok'],
+    )
+    assert.deepEqual(
+      summaryParts({}, 1).map((p) => p.key),
+      ['sum.missingDesktops.one'],
+    )
     assert.deepEqual(summaryParts({ ok: 1, misplaced: 1, 'needs-new-window': 2, 'desktop-missing': 1 }), [
       { key: 'sum.misplaced', vars: { n: 1 } },
       { key: 'sum.needsNewWindow', vars: { n: 2 } },

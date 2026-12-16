@@ -2,7 +2,7 @@
 -- Work that makes macOS switch Desktops runs on the next run-loop turn, so `hs -c` never waits on an animation
 -- (a blocking call there hangs the IPC). Reading the desk is not done here: on macOS 27 Hammerspoon cannot see
 -- windows on other Desktops, so the CLI reads them with native/desk-read.swift.
-local M = { version = 2 }
+local M = { version = 3 }
 
 local home, restoreTimer
 
@@ -125,13 +125,13 @@ function M.assign(bundleId, n, displays)
   if #section ~= expected then return give("menu-shape") end
   local none = section[#section]
   if n == 0 then
-    none:performAction("AXPress")
+    if not none:performAction("AXPress") then return give("clear-failed") end
     return "ok"
   end
   local mark = none:attributeValue("AXMenuItemMarkChar")
   if mark == nil or mark == "" then return give("assigned") end
   if n < 1 or n > displays then return give("bad-display") end
-  section[2 + n]:performAction("AXPress")
+  if not section[2 + n]:performAction("AXPress") then return give("assign-failed") end
   return "ok"
 end
 
@@ -186,7 +186,7 @@ function M.spacesBar(uuid, op, index, count, batch)
   if op == "add" then
     for k = 1, n do
       if k > 1 then hs.timer.usleep(120000) end
-      found.add:performAction("AXPress")
+      if not found.add:performAction("AXPress") then return done("add-failed") end
     end
     return done("ok")
   end
@@ -195,13 +195,17 @@ function M.spacesBar(uuid, op, index, count, batch)
   if index < n or index > #buttons then return done("bad-index") end
   for k = 0, n - 1 do
     if k > 0 then
-      hs.timer.usleep(150000)
-      local refreshed = find()
-      buttons = refreshed and children(refreshed.list) or {}
+      -- A slow or rejected removal must never turn the next click into a removal at the wrong index.
+      buttons = waitFor(750, function()
+        local refreshed = find()
+        local remaining = refreshed and children(refreshed.list) or {}
+        if #remaining == count - k then return remaining end
+      end)
+      if not buttons then return done("spaces-differ") end
     end
     local b = buttons[index - k]
     if not b then return done("bad-index") end
-    b:performAction("AXRemoveDesktop")
+    if not b:performAction("AXRemoveDesktop") then return done("remove-failed") end
   end
   return done("ok")
 end
@@ -223,12 +227,26 @@ function M.toScreen(id, uuid)
   if not w then return "no-window" end
   local s = screenFor(uuid)
   if not s then return "no-display" end
-  w:moveToScreen(s, false, true, 0)
+  w:moveToScreen(s, true, false, 0)
   return "ok"
 end
 
--- Fills the Display `uuid` with a window the Dock just moved there (ADR-0002). The app still reports the frame it
--- had on the old Display, so the target comes from `uuid`, never from `w:screen()`.
+-- After a Dock assignment the app can still report coordinates on the old Display. Keep its window size even
+-- when it is larger than the destination, leaving the title bar accessible.
+function M.position(id, uuid)
+  local w = hs.window.get(id)
+  if not w then return "no-window" end
+  local s = screenFor(uuid)
+  if not s then return "no-display" end
+  local f, bounds = w:frame(), s:frame()
+  w:setTopLeft({
+    x = math.max(bounds.x, math.min(f.x, bounds.x + bounds.w - f.w)),
+    y = math.max(bounds.y, math.min(f.y, bounds.y + bounds.h - f.h)),
+  })
+  return "ok"
+end
+
+-- Only for a newly opened window on a single-Placement Desktop.
 function M.fit(id, uuid)
   local w = hs.window.get(id)
   if not w then return "no-window" end

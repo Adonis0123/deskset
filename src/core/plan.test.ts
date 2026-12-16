@@ -34,6 +34,65 @@ const statuses = (p: ReturnType<typeof plan>) =>
   p.displays.map((d) => d.desktops.map((desk) => desk.placements.map((x) => x.status)))
 
 describe('plan', () => {
+  it('locates a sole unused app window for a missing Desktop without promising a move', () => {
+    const l = layout({
+      A: [
+        [{ app: SLACK }],
+        [{ app: SLACK }, { app: NOTION }, { app: CHROME }, { app: 'app.multi' }],
+        [{ app: NOTION }],
+      ],
+    })
+    const p = plan(l, {
+      displays: [
+        display('A', [[win(1, SLACK), win(2, CHROME), win(3, 'app.multi'), win(4, 'app.multi')]]),
+        display('B', [[win(5, NOTION)]]),
+      ],
+    })
+    const missing = p.displays[0]!.desktops.slice(1).flatMap((d) => d.placements)
+    assert.ok(missing.every((r) => r.status === 'desktop-missing' && !r.movable))
+    assert.deepEqual(
+      missing.map((r) => r.foundOn),
+      [undefined, { display: 'B', displayName: 'Display B', desktop: 1 }, undefined, undefined, undefined],
+    )
+  })
+
+  it('matches exact URLs before the count fallback and skips claimed IDs across Desktops', () => {
+    const a = 'https://a.example/'
+    const b = 'https://b.example/'
+    const l = layout({
+      A: [[{ app: CHROME }, { app: CHROME, url: b }, { app: CHROME, url: b }], [{ app: CHROME }]],
+    })
+    const result = plan(l, {
+      displays: [
+        display('A', [
+          [win(1, CHROME, { url: b }), win(2, CHROME, { url: a }), win(3, CHROME, { url: b })],
+          [win(1, CHROME), win(4, CHROME)],
+        ]),
+      ],
+    })
+    assert.deepEqual(
+      result.displays[0]!.desktops.map((desk) => desk.placements.map((p) => p.windowId)),
+      [[2, 1, 3], [4]],
+    )
+  })
+
+  it('does not rescan every window for each Placement', () => {
+    let lookups = 0
+    const windows = Array.from({ length: 128 }, (_, i) => ({
+      ...win(i, 'app.example'),
+      get app() {
+        lookups++
+        return `app.w${i}`
+      },
+    }))
+    const placements = windows.map((_, i) => ({ app: `app.w${i}` })).reverse()
+    const p = plan(layout({ A: [placements.slice(0, 64), placements.slice(64)] }), {
+      displays: [display('A', [windows, []])],
+    })
+    assert.deepEqual(statuses(p), [[Array(64).fill('ok'), Array(64).fill('misplaced')]])
+    assert.ok(lookups <= 10 * windows.length, `inspected 128 windows ${lookups} times`)
+  })
+
   it('tells which Desktop a connected Display shows now and whether it is built in', () => {
     const live = display('A', [[], [], []])
     const p = plan(layout({ A: [[], []], B: [[]] }), {

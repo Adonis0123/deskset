@@ -167,11 +167,11 @@ code { font-family: var(--mono); font-size: 12px; }
 .thumb-missing::before { background: var(--muted); filter: none; }
 .thumb-missing .wins, .thumb-missing .menubar { opacity: .45; }
 .thumb-missing .thumb-empty { color: var(--subtle-foreground); text-shadow: none; }
-.thumb-flag { position: absolute; left: 50%; top: 54%; transform: translate(-50%, -50%); border: 1px solid var(--overlay-border); box-shadow: var(--shadow-popover); max-width: calc(100% - 16px); padding: 0 8px; border-radius: var(--radius-pill); background: var(--warning-soft); color: var(--warning-text); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.space-cap { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; font-size: 12px; }
+.space-cap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; min-height: 20px; font-size: 12px; }
 .space-cap b { white-space: nowrap; }
 .space-cap .faint { margin-left: auto; white-space: nowrap; }
-.space-errors { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; color: var(--danger-text); font-size: 12px; overflow-wrap: anywhere; }
+.space-notes { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; color: var(--warning-text); font-size: 12px; overflow-wrap: anywhere; }
+.space-notes .lvl-fail { color: var(--danger-text); }
 .card-off .thumb { filter: grayscale(1); opacity: .6; }
 
 /* Checks (Doctor Findings) */

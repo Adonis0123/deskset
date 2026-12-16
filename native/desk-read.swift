@@ -84,10 +84,20 @@ func readDeskJSON(pumpRunLoop: Bool) -> Data {
   // Every window on each Desktop, grouped by space id.
   var bySpace: [Int: [Found]] = [:]
   var all: [Found] = []
-  // Apps by pid from the workspace list. NSRunningApplication(processIdentifier:) alone now and then returns nil for
-  // a running app (seen about once in 500 reads), which dropped all its windows and made Placements read as "open".
-  let running = Dictionary(
+  // Only look up owners that survive the window filters. A per-pid lookup can return nil for a running
+  // app, so fall back to the workspace list at most once per read. Pids can be reused between reads.
+  var owners: [Int32: (bundle: String, name: String)] = [:]
+  lazy var running = Dictionary(
     NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+  func owner(_ pid: Int32) -> (bundle: String, name: String)? {
+    if let cached = owners[pid] { return cached }
+    guard let app = NSRunningApplication(processIdentifier: pid) ?? running[pid],
+      app.activationPolicy == .regular, let bundle = app.bundleIdentifier
+    else { return nil }
+    let result = (bundle, app.localizedName ?? bundle)
+    owners[pid] = result
+    return result
+  }
   let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
   for window in windows {
     guard (window[kCGWindowLayer as String] as? Int) == 0,
@@ -99,11 +109,7 @@ func readDeskJSON(pumpRunLoop: Bool) -> Data {
     let rect = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
     if rect.width < 120 || rect.height < 80 { continue }
     if (window[kCGWindowAlpha as String] as? Double ?? 1) == 0 { continue }
-    guard let app = running[pid] ?? NSRunningApplication(processIdentifier: pid),
-      app.activationPolicy == .regular,
-      let bundle = app.bundleIdentifier
-    else { continue }
-    let appName = app.localizedName ?? bundle
+    guard let (bundle, appName) = owner(pid) else { continue }
     // A window on another Desktop is ordered in; a hidden one (a popup not shown now) is not. Unknown counts as in.
     var orderedIn = true
     if CGSWindowIsOrderedIn(cid, Int32(id), &orderedIn) != 0 { orderedIn = true }

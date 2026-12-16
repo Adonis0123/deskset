@@ -141,6 +141,19 @@ describe('status', () => {
       assert.equal((await deskset(home, ['frobnicate'])).code, 2)
     })
   })
+
+  it('returns usage JSON for unknown commands, including inherited property names', async () => {
+    await withHome(async (home) => {
+      for (const command of ['constructor', '__proto__', 'toString', 'frobnicate']) {
+        const result = await deskset(home, [command, '--json'])
+        assert.equal(result.code, 2)
+        assert.equal(result.json.code, 'usage')
+        assert.equal(result.json.schemaVersion, 1)
+        assert.match(String(result.json.error), /unknown command.*--help/)
+        assert.equal(result.err, '')
+      }
+    })
+  })
 })
 
 describe('apply', () => {

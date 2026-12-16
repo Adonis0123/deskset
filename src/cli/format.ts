@@ -43,7 +43,11 @@ function statusText(p: PlacementResult<string>): string {
     case 'display-missing':
       return c.dim('skipped')
     case 'desktop-missing':
-      return c.yellow('no Desktop')
+      return c.yellow(
+        p.foundOn
+          ? `no Desktop (currently on ${p.foundOn.displayName} Desktop ${p.foundOn.desktop})`
+          : 'no Desktop',
+      )
     case 'timeout':
       return c.red('timed out')
     default:

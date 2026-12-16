@@ -448,7 +448,11 @@ const MAIN = String.raw`
     if (S.applied) return S.applied.result.displays
     return S.state && S.state.plan ? S.state.plan.displays : null
   }
-  function summaryText(displays) { return summaryParts(tally(displays)).map(tm).join(', ') }
+  function needsAttention(result) {
+    const counts = tally(result.displays)
+    return !result.returnedToStart || counts.failed || counts.timeout || counts.misplaced || counts['desktop-missing'] ||
+      counts['needs-new-window'] || result.displays.some((d) => d.desktopsError || d.desktops.some((desk) => desk.placements.some((p) => p.error)))
+  }
   function renderBanners() {
     const out = []
     if (S.loadError && S.state) out.push(note('danger', noteRow([h('b', null, t('banner.loadFailed') + ' '), S.loadError.message],
@@ -456,8 +460,7 @@ const MAIN = String.raw`
     if (BOOT.readOnly) out.push(h('div', { class: 'quiet-line muted small' }, t('banner.readOnly')))
     if (S.busy === 'apply') out.push(note('busy', t('busy.apply'), { role: 'status' }))
     else if (S.applied) {
-      const c = tally(S.applied.result.displays)
-      const bad = (c.timeout || 0) + (c.failed || 0) > 0 || !S.applied.result.returnedToStart
+      const bad = needsAttention(S.applied.result)
       const text = [h('div', null, t('desk.applied', { at: clock(S.applied.at) })),
         S.applied.result.returnedToStart ? null : h('div', null, h('b', null, t('desk.notReturned')))]
       out.push(bad ? note('warning', text, { role: 'status' }) : h('div', { class: 'quiet-line muted small', role: 'status' }, text))
@@ -481,12 +484,13 @@ const MAIN = String.raw`
   function renderMeta() {
     if (!S.state) { setKids($('meta'), null); return }
     const displays = shownDisplays()
-    const parts = displays ? summaryParts(tally(displays)) : []
+    const missing = (displays || []).reduce((n, d) => n + (d.connected ? Math.max(0, d.desktops.length - d.desktopsFound) : 0), 0)
+    const parts = displays ? summaryParts(tally(displays), missing) : []
     const bad = parts.some((p) => p.key === 'sum.failed' || p.key === 'sum.timeout')
     const warn = parts.some((p) => p.key !== 'sum.ok' && p.key !== 'sum.opened' && p.key !== 'sum.moved' && p.key !== 'sum.allOk')
     setKids($('meta'), dots([
       h('span', null, t('act.layout') + ' ', h('code', null, S.state.layoutPath)),
-      parts.length ? h('span', { class: 'summary-line ' + (bad ? 'lvl-fail' : warn ? 'lvl-warn' : 'lvl-ok') }, parts.map(tm).join(', ')) : null,
+      parts.length ? h('span', { class: 'summary-line ' + (bad ? 'lvl-fail' : warn ? 'lvl-warn' : 'lvl-ok') }, parts.map(tm).join(lang === 'zh' ? '，' : ', ')) : null,
     ]))
   }
 
@@ -582,11 +586,7 @@ const MAIN = String.raw`
     const name = placementName(r.placement)
     // The server's error already says what to do; the generic tip is only for statuses without one.
     const tip = [name + ' · ' + tm(chip), r.error || (chip.tip ? t(chip.tip) : '')].filter(Boolean).join('\n')
-    const showState = chip.level !== 'ok'
-    // The visible state is hidden in small windows and on missing Desktops or Displays, so assistive tech always gets
-    // the status from the sr-only text instead. A failed or timed-out window's error is shown under the Desktop
-    // (spaceErrors); any other error (a note on an opened window) is read out here.
-    const shownBelow = r.error && chip.level === 'fail'
+    const showState = chip.level !== 'ok' && !r.foundOn
     const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'data-app': r.placement.app },
       h('span', { class: 'win-bar', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
       h('span', { class: 'win-body' },
@@ -595,7 +595,7 @@ const MAIN = String.raw`
         detail ? h('span', { class: 'win-detail' }, detail) : null,
         showState ? h('span', { class: 'win-state', 'aria-hidden': 'true' }, tm(chip)) : null),
       badge(chip.level),
-      h('span', { class: 'sr-only' }, ' · ' + tm(chip) + (r.error && !shownBelow ? ' · ' + r.error : '')))
+      h('span', { class: 'sr-only' }, ' · ' + tm(chip)))
     el.style.left = rect.x + '%'
     el.style.top = rect.y + '%'
     el.style.width = rect.w + '%'
@@ -611,11 +611,23 @@ const MAIN = String.raw`
       others.slice(0, MAX).map((o) => appTile(o.app, o.name, 'dock-icon')),
       others.length > MAX ? h('span', { class: 'dock-more', 'aria-hidden': 'true' }, '+' + (others.length - MAX)) : null)
   }
-  // What to do about the failed and timed-out windows of a Desktop, as text a keyboard or screen reader reaches.
-  function spaceErrors(placements) {
-    const bad = placements.filter((r) => r.error && statusChip(r).level === 'fail')
-    if (!bad.length) return null
-    return h('ul', { class: 'space-errors' }, bad.map((r) => h('li', null, h('b', null, placementName(r.placement) + ': '), r.error)))
+  // Locations must remain legible even when a window tile is too small for text.
+  function spaceNotes(placements, display) {
+    const locations = new Map()
+    const notes = []
+    for (const p of placements) {
+      const name = placementName(p.placement)
+      const chip = statusChip(p, display)
+      if (p.foundOn && (p.status === 'misplaced' || p.status === 'desktop-missing')) {
+        const where = tm(chip)
+        if (!locations.has(where)) locations.set(where, [])
+        locations.get(where).push(name)
+      }
+      if (p.error) notes.push(h('li', { class: 'lvl-' + chip.level }, h('b', null, name), ' · ', p.error))
+    }
+    for (const [where, apps] of locations)
+      notes.push(h('li', null, h('b', null, apps.join(lang === 'zh' ? '、' : ', ')), ' · ', where))
+    return notes.length ? h('ul', { class: 'space-notes' }, notes) : null
   }
   function desktopThumb(d, desk) {
     const missing = d.connected && desk.spaceId === undefined
@@ -627,8 +639,7 @@ const MAIN = String.raw`
       desk.placements.length
         ? h('ul', { class: 'wins' }, desk.placements.map((r, i) => windowTile(r, rects[i], d.uuid)))
         : h('span', { class: 'thumb-empty' }, t('desk.empty')),
-      others.length ? dock(others) : null,
-      missing ? h('span', { class: 'thumb-flag', title: t('stTip.desktopMissing') }, t('desk.desktopAbsent')) : null)
+      others.length ? dock(others) : null)
     screen.style.setProperty('--hue', String(WALLPAPER_HUES[(desk.index - 1) % WALLPAPER_HUES.length]))
     if (d.frame) screen.style.aspectRatio = d.frame.width + ' / ' + d.frame.height
     const n = desk.placements.length
@@ -636,9 +647,10 @@ const MAIN = String.raw`
       screen,
       h('div', { class: 'space-cap' },
         h('b', null, t('desk.desktop', { n: desk.index })),
+        missing ? h('span', { class: 'ui-badge ui-badge-warning ui-badge-sm', title: t('stTip.desktopMissing') }, t('desk.desktopAbsent')) : null,
         current ? h('span', { class: 'ui-badge ui-badge-accent ui-badge-sm' }, t('desk.current')) : null,
         n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null),
-      spaceErrors(desk.placements))
+      spaceNotes(desk.placements, d.uuid))
   }
   function displayCard(d) {
     const count = desktopCount(d)
@@ -649,6 +661,7 @@ const MAIN = String.raw`
         h('h3', { title: d.uuid }, d.name),
         h('span', { class: 'ui-badge' + (d.connected ? ' ui-badge-success' : '') }, h('span', { class: 'ui-badge-dot' }), d.connected ? t('desk.connected') : t('desk.notConnected')),
         h('span', { class: 'count' + (count.key === 'desk.countMissing' ? ' lvl-warn' : '') }, tm(count))),
+      d.desktopsError ? note('warning', d.desktopsError, { role: 'status' }) : null,
       h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))),
       d.connected || BOOT.readOnly ? null : h('div', { class: 'card-foot' },
         h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm', type: 'button', 'data-focus': 'forget-' + d.uuid, disabled: Boolean(S.busy), title: t('desk.forgetHint'),
@@ -926,8 +939,6 @@ const MAIN = String.raw`
     try {
       const run = await api('/api/apply', {})
       S.applied = { result: run.result, at: Date.now() }
-      const c = tally(run.result.displays)
-      toast(t('toast.applied', { parts: summaryText(run.result.displays) }), { kind: (c.timeout || 0) + (c.failed || 0) ? 'warn' : 'ok' })
     } catch (e) {
       // Another Apply or other changes still running: the server's message says to wait; nothing failed.
       if (e.code === 'apply-running' || e.code === 'busy') toast(e.message, { kind: 'warn' })

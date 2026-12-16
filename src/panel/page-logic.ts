@@ -63,8 +63,11 @@ export function statusChip(r: LogicPlacement, display?: string): Msg & { level: 
       return { key: 'st.ok', vars: {}, level: 'ok', tip: 'stTip.ok' }
     case 'open':
       return { key: 'st.open', vars: {}, level: 'accent', tip: 'stTip.open' }
+    case 'desktop-missing':
     case 'misplaced': {
-      const tip = r.movable ? 'stTip.misplacedMovable' : 'stTip.misplaced'
+      const missing = r.status === 'desktop-missing'
+      const tip = missing ? 'stTip.desktopMissing' : r.movable ? 'stTip.misplacedMovable' : 'stTip.misplaced'
+      if (missing && !r.foundOn) return { key: 'st.desktopMissing', vars: {}, level: 'warn', tip }
       if (r.foundOn && display !== undefined && r.foundOn.display === display)
         return {
           key: 'st.misplacedHere',
@@ -83,8 +86,6 @@ export function statusChip(r: LogicPlacement, display?: string): Msg & { level: 
     }
     case 'display-missing':
       return { key: 'st.displayMissing', vars: {}, level: 'muted', tip: 'stTip.displayMissing' }
-    case 'desktop-missing':
-      return { key: 'st.desktopMissing', vars: {}, level: 'warn', tip: 'stTip.desktopMissing' }
     case 'needs-new-window':
       return { key: 'st.needsNewWindow', vars: {}, level: 'warn', tip: 'stTip.needsNewWindow' }
     case 'opened':
@@ -126,7 +127,7 @@ export function tally(
  * an Apply that opened windows the parts are listed, so the line says how many it opened. Empty when the Layout
  * places nothing.
  */
-export function summaryParts(counts: Record<string, number>): Msg[] {
+export function summaryParts(counts: Record<string, number>, missingDesktops = 0): Msg[] {
   const order: [string, string][] = [
     ['failed', 'sum.failed'],
     ['timeout', 'sum.timeout'],
@@ -141,10 +142,16 @@ export function summaryParts(counts: Record<string, number>): Msg[] {
   ]
   let total = 0
   for (const k of Object.keys(counts)) total += counts[k] || 0
-  if (total === 0) return []
-  if (counts.ok === total) return [{ key: 'sum.allOk', vars: { n: total } }]
+  if (!missingDesktops && total > 0 && counts.ok === total) return [{ key: 'sum.allOk', vars: { n: total } }]
   const out: Msg[] = []
-  for (const [status, key] of order) if (counts[status]) out.push({ key, vars: { n: counts[status] } })
+  for (const [status, key] of order) {
+    if (status === 'desktop-missing' && missingDesktops)
+      out.push({
+        key: missingDesktops === 1 ? 'sum.missingDesktops.one' : 'sum.missingDesktops.other',
+        vars: { n: missingDesktops },
+      })
+    if (counts[status]) out.push({ key, vars: { n: counts[status] } })
+  }
   return out
 }
 

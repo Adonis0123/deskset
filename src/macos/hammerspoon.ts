@@ -46,7 +46,7 @@ export function hsError(
 }
 
 /** Matches `M.version` in hammerspoon/deskset.lua; bumping triggers automatic hot-reload in running Hammerspoon. */
-const DESKSET_LUA_VERSION = 2
+const DESKSET_LUA_VERSION = 3
 
 /**
  * Runs Lua in Hammerspoon and returns what it returned, as text. deskset.lua is loaded on first use, so the

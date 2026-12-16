@@ -40,7 +40,7 @@ const DESKTOPS_POLL_MS = 80
 /** How often clearing a Dock assignment is tried: right after a move the Dock menu sometimes does not open. */
 const CLEAR_TRIES = 3
 
-/** Delay before retrying a Dock menu clear that hit `no-menu`. */
+/** Delay before retrying a Dock menu clear that was refused or could not open the menu. */
 const CLEAR_RETRY_MS = 500
 
 /** What deskset.lua's `spacesBar` answers, as the reason a Desktop was not added or removed. */
@@ -50,6 +50,10 @@ export function spacesBarError(answer: string): string {
       return 'Mission Control lists another number of Spaces than deskset sees, for example a full-screen app; deskset does not guess which one to remove'
     case 'no-spaces-bar':
       return "Mission Control's Desktop bar did not appear"
+    case 'remove-failed':
+      return 'Mission Control refused to remove a Desktop'
+    case 'add-failed':
+      return 'Mission Control refused to add a Desktop'
     default:
       return `Hammerspoon answered "${answer}"`
   }
@@ -60,6 +64,8 @@ export function assignError(answer: string): string {
   switch (answer) {
     case 'assigned':
       return 'the app has a Desktop assignment of its own in its Dock menu (Options > Assign To), which deskset keeps'
+    case 'assign-failed':
+      return 'the Dock refused to assign the app to this Desktop'
     case 'no-dock-item':
       return 'the app has no Dock icon'
     case 'no-app':
@@ -168,10 +174,21 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
   const mover = deps.mover ?? createDeskMover(env)
   const clock = deps.clock ?? { now: () => Date.now(), sleep }
   const runOpen = deps.openCmd ?? open
-  const expect = async (lua: string, what: string) => {
-    const r = await hs(lua)
+  // WindowServer can list a window before Accessibility can address it. Never repeat an accepted action.
+  const windowAction = async (lua: string) => {
+    let answer = await hs(lua)
+    for (const delay of [50, 100, 200, 400]) {
+      if (answer !== 'no-window') break
+      await clock.sleep(delay)
+      answer = await hs(lua)
+    }
+    return answer
+  }
+  const expect = async (lua: string, what: string, run = hs) => {
+    const r = await run(lua)
     if (r !== 'ok') throw new Error(`${what}: Hammerspoon answered "${r}"`)
   }
+  const expectWindow = (lua: string, what: string) => expect(lua, what, windowAction)
   /**
    * Opens Mission Control, runs one or more Spaces Bar changes (`batch`), closes Mission Control again in every
    * case, then waits until `done` holds for the Display's space ids. Closing it while the change still animates
@@ -193,7 +210,7 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
           ? `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count}, ${batch})`
           : `return deskset.spacesBar(${luaString(uuid)}, ${luaString(op)}, ${index}, ${count})`
       answer = await hs(lua, 10 + batch)
-      if (answer === 'ok') await clock.sleep(MISSION_CONTROL_SETTLE_MS)
+      if (answer === 'ok' || batch > 1) await clock.sleep(MISSION_CONTROL_SETTLE_MS)
     } finally {
       await hs('return deskset.closeMissionControl()').catch(() => '')
       // Let Mission Control close before the next read or key press.
@@ -211,6 +228,22 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
         throw new Error(`Mission Control did not ${op} the Desktop within ${DESKTOPS_TIMEOUT_MS / 1000} s`)
       await clock.sleep(DESKTOPS_POLL_MS)
     }
+  }
+  const removeDesktops = async (uuid: string, spaceIds: readonly number[]) => {
+    if (spaceIds.length === 0) return 0
+    const d = (await read()).displays.find((x) => x.uuid === uuid)
+    if (!d) throw new Error('the Display was disconnected')
+    // The Display may have changed since Plan. Only the still-safe trailing sequence can be removed.
+    const total = d.desktops.length
+    const safe = new Set<number>()
+    for (const id of spaceIds) {
+      const desk = d.desktops[total - 1 - safe.size]
+      if (!desk || desk.spaceId !== id || desk.windows.length > 0 || id === d.currentSpaceId) break
+      safe.add(id)
+    }
+    if (safe.size === 0) return 0
+    await spacesBar(uuid, 'remove', total, total, safe.size, (ids) => ids.every((id) => !safe.has(id)))
+    return safe.size
   }
   const current = async (uuid: string) => (await read()).displays.find((d) => d.uuid === uuid)?.currentSpaceId
   return {
@@ -240,9 +273,9 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       }
       await runOpen(openArgs(p, home, lastProfile(p.app, home)))
     },
-    maximize: (id) => expect(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
+    maximize: (id) => expectWindow(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
     fitWindow: (id, uuid) =>
-      expect(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fill the screen'),
+      expectWindow(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fill the screen'),
     canMoveDirectly: () => mover.probe(),
     async moveWindowToSpace(windowId, spaceId) {
       const r = await mover.move(windowId, spaceId)
@@ -252,13 +285,24 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       )
       throw Object.assign(err, { code: r.reason })
     },
-    async moveWindow(windowId, app, uuid) {
+    async moveWindow(windowId, app, uuid, targetSpaceId) {
       const state = await read()
       const n = state.displays.findIndex((d) => d.uuid === uuid) + 1
       if (n === 0) throw new Error('the Display was disconnected')
-      const from = state.displays.find((d) =>
-        d.desktops.some((desk) => desk.windows.some((w) => w.id === windowId)),
-      )
+      const target = state.displays[n - 1]!.currentSpaceId
+      if (targetSpaceId !== undefined && targetSpaceId !== target)
+        throw new Error('the target Desktop is no longer active')
+      // Assign To affects the whole app. A second window may have appeared while switching Desktops.
+      let from: string | undefined
+      for (const display of state.displays)
+        for (const desk of display.desktops)
+          for (const w of desk.windows) {
+            if (w.app !== app) continue
+            if (w.id !== windowId || from !== undefined)
+              throw new Error('no longer the only window of the app')
+            from = display.uuid
+          }
+      if (!from) throw new Error("the app's only window is no longer on the desk")
       const assign = (k: number) =>
         hs(`return deskset.assign(${luaString(app)}, ${k}, ${state.displays.length})`)
       const answer = await assign(n)
@@ -269,8 +313,8 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
         while (!arrived && clock.now() < deadline) {
           await clock.sleep(MOVE_POLL_MS)
           const d = (await read()).displays.find((x) => x.uuid === uuid)
-          const here = d?.desktops.find((desk) => desk.spaceId === d.currentSpaceId)
-          arrived = here?.windows.some((w) => w.id === windowId) ?? false
+          const here = d?.desktops.find((desk) => desk.spaceId === target)
+          arrived = here?.windows.some((w) => w.id === windowId && w.app === app) ?? false
         }
       } catch {
         // A failed read counts as not arrived; the assignment is cleared below either way.
@@ -281,23 +325,24 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       for (let i = 0; i < CLEAR_TRIES; i++) {
         if (i > 0) await clock.sleep(CLEAR_RETRY_MS)
         cleared = await assign(0).catch((err: unknown) => String(err))
-        if (cleared !== 'no-menu') break
+        if (cleared !== 'no-menu' && cleared !== 'clear-failed') break
       }
       if (cleared !== 'ok')
         throw new Error(
           `could not clear the Dock assignment (${cleared}); set the app's Dock menu Options > Assign To back to None`,
         )
       if (!arrived) throw new Error('the window did not arrive')
-      // The Dock does not tell the app, whose frame still names the old Display: the window overflows a smaller
-      // Display and can slide back at the next switch. Setting the frame once makes them agree.
-      if (from?.uuid === uuid) return undefined
-      const fit = await hs(`return deskset.fit(${Number(windowId)}, ${luaString(uuid)})`).catch(
-        (err: unknown) => (err instanceof Error ? err.message : String(err)),
-      )
+      if (from === uuid) return undefined
+      const fit = await windowAction(
+        `return deskset.position(${Number(windowId)}, ${luaString(uuid)})`,
+      ).catch((err: unknown) => (err instanceof Error ? err.message : String(err)))
       return fit === 'ok' ? undefined : `moved, but could not fit it to this Display (${fit})`
     },
     bringToDisplay: (id, uuid) =>
-      expect(`return deskset.toScreen(${Number(id)}, ${luaString(uuid)})`, 'bring the window to its Display'),
+      expectWindow(
+        `return deskset.toScreen(${Number(id)}, ${luaString(uuid)})`,
+        'bring the window to its Display',
+      ),
     async addDesktop(uuid) {
       const d = (await read()).displays.find((x) => x.uuid === uuid)
       if (!d) throw new Error('the Display was disconnected')
@@ -313,33 +358,10 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
       return Math.max(0, after.length - before)
     },
     async removeDesktop(uuid, spaceId) {
-      const d = (await read()).displays.find((x) => x.uuid === uuid)
-      if (!d) throw new Error('the Display was disconnected')
-      const index = d.desktops.findIndex((desk) => desk.spaceId === spaceId) + 1
-      if (index === 0) return
-      await spacesBar(uuid, 'remove', index, d.desktops.length, 1, (ids) => !ids.includes(spaceId))
+      if ((await removeDesktops(uuid, [spaceId])) === 0)
+        throw new Error('the Desktop is no longer safe to remove')
     },
-    async removeDesktops(uuid, spaceIds) {
-      if (spaceIds.length === 0) return 0
-      const d = (await read()).displays.find((x) => x.uuid === uuid)
-      if (!d) throw new Error('the Display was disconnected')
-      const total = d.desktops.length
-      // Recheck against fresh state that every requested Desktop is still at the trailing end, empty, and not
-      // currently shown (AGENTS.md invariant). Stop at the first unsafe Desktop instead of removing past it.
-      const safe: number[] = []
-      for (let i = 0; i < spaceIds.length && total - 1 - i >= 0; i++) {
-        const desk = d.desktops[total - 1 - i]!
-        if (desk.spaceId !== spaceIds[i] || desk.windows.length > 0 || desk.spaceId === d.currentSpaceId)
-          break
-        safe.push(desk.spaceId)
-      }
-      if (safe.length === 0) return 0
-      const wanted = new Set(safe)
-      const after = await spacesBar(uuid, 'remove', total, total, safe.length, (ids) =>
-        ids.every((id) => !wanted.has(id)),
-      )
-      return safe.filter((id) => !after.includes(id)).length
-    },
+    removeDesktops,
     notify: (title, body) =>
       expect(`return deskset.notify(${luaString(title)}, ${luaString(body)})`, 'notify'),
   }

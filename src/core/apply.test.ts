@@ -38,6 +38,208 @@ async function run(l: Layout, displays: FakeDisplay[], opts: FakeDeskOptions = {
 }
 
 describe('apply', () => {
+  it('adds a missing fourth Desktop, moves four windows and updates the old Desktops in the result', async () => {
+    const a = disp('A', 3, 0)
+    const b = disp('B', 1, 0, 20)
+    a.desktops[0]!.windows.push(win(1, NOTION), win(2, CHROME))
+    a.desktops[2]!.windows.push(win(3, SLACK), win(4, 'app.tasks'), win(5, 'app.mail'))
+    b.desktops[0]!.windows.push(win(6, CHROME))
+    const l = layout({
+      A: [[], [], [{ app: NOTION }], [{ app: SLACK }, { app: 'app.tasks' }, { app: 'app.mail' }]],
+      B: [[{ app: CHROME }]],
+    })
+    for (const directMove of [true, undefined]) {
+      const { result, statuses, desk } = await run(l, [a, b], { directMove })
+      assert.deepEqual(statuses, ['moved', 'moved', 'moved', 'moved', 'ok'])
+      assert.deepEqual(
+        desk.displays[0]!.desktops.map((d) => d.windows.map((w) => w.id)),
+        [[2], [], [1], [3, 4, 5]],
+      )
+      assert.deepEqual(
+        result.displays[0]!.desktops.map((d) => d.others?.map((o) => o.app)),
+        [[CHROME], undefined, undefined, undefined],
+      )
+      assert.equal(result.displays[0]!.desktopsAdded, 1)
+      const calls = desk.calls.length
+      const again = await apply(l, desk, { clock: fakeClock() })
+      assert.deepEqual(
+        placementsOf(again.displays).map((p) => p.status),
+        Array(5).fill('ok'),
+      )
+      assert.equal(desk.calls.length, calls)
+    }
+  })
+
+  it('does not report success if a window drifted after a move, even with a replacement on target', async () => {
+    const a = disp('A', 2, 0)
+    a.desktops[0]!.windows.push(win(1, NOTION))
+    const desk = new FakeDesk([a, disp('B', 1, 0, 20)], { directMove: true })
+    const move = desk.moveWindowToSpace!
+    desk.moveWindowToSpace = async (id, sid, uuid) => {
+      await move(id, sid, uuid)
+      const target = desk.displays[0]!.desktops[1]!
+      desk.displays[1]!.desktops[0]!.windows.push(target.windows.pop()!)
+      target.windows.push(win(id + 100, NOTION))
+    }
+    const result = await apply(layout({ A: [[], [{ app: NOTION }]], B: [[]] }), desk, { clock: fakeClock() })
+    const p = placementsOf(result.displays)[0]!
+    assert.equal(p.status, 'misplaced')
+    assert.equal(p.windowId, 1)
+    assert.deepEqual(p.foundOn, { display: 'B', displayName: 'B', desktop: 1 })
+    assert.match(p.error!, /status/)
+    assert.equal(desk.calls.length, 1)
+  })
+
+  it('checks the final Desktop number, even when the new window is still on the same Space', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)], { directMove: true })
+    const move = desk.moveWindowToSpace!
+    desk.moveWindowToSpace = async (id, sid, uuid) => {
+      await move(id, sid, uuid)
+      desk.displays[0]!.desktops.reverse()
+      desk.displays[0]!.current = 1
+    }
+    const result = await apply(layout({ A: [[], [{ app: NOTION }]] }), desk, { clock: fakeClock() })
+    const p = placementsOf(result.displays)[0]!
+    assert.equal(p.status, 'failed')
+    assert.match(p.error!, /Desktop 2/)
+    assert.equal(result.displays[0]!.currentDesktop, 2)
+    assert.equal(result.displays[0]!.desktops[1]!.spaceId, 11)
+    assert.equal(result.returnedToStart, true)
+  })
+
+  it('reports an existing browser that moved while another app was opening without opening a replacement', async () => {
+    const a = disp('A', 2, 0)
+    a.desktops[0]!.windows.push(win(1, CHROME))
+    const desk = new FakeDesk([a], { directMove: true })
+    const open = desk.open.bind(desk)
+    desk.open = async (p) => {
+      const spaces = desk.displays[0]!.desktops
+      spaces[1]!.windows.push(spaces[0]!.windows.pop()!)
+      await open(p)
+    }
+    const result = await apply(layout({ A: [[{ app: CHROME }, { app: SLACK }], []] }), desk, {
+      clock: fakeClock(),
+    })
+    const first = placementsOf(result.displays)[0]!
+    assert.equal(first.status, 'misplaced')
+    assert.equal(first.foundOn?.desktop, 2)
+    assert.deepEqual(desk.calls, [`open ${SLACK}`])
+  })
+
+  it('recognizes another window restored on its own Desktop without opening twice or resizing it', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)], { directMove: true })
+    const open = desk.open.bind(desk)
+    desk.open = async (p) => {
+      await open(p)
+      desk.displays[0]!.desktops[1]!.windows.push(win(42, p.app))
+    }
+    const result = await apply(layout({ A: [[{ app: SLACK }], [{ app: SLACK }]] }), desk, {
+      clock: fakeClock(),
+    })
+    assert.deepEqual(
+      placementsOf(result.displays).map((p) => [p.status, p.windowId]),
+      [
+        ['opened', 9000],
+        ['ok', 42],
+      ],
+    )
+    assert.deepEqual(desk.calls, [`open ${SLACK}`, 'fit 9000 A'])
+  })
+
+  it('does not switch back after a read-only Apply if the user changes Desktop', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)])
+    const read = desk.readState.bind(desk)
+    desk.readState = async () => {
+      const state = await read()
+      desk.displays[0]!.current = 1
+      return state
+    }
+    await apply(layout({ A: [[], []] }), desk, { clock: fakeClock() })
+    assert.deepEqual(desk.calls, [])
+    assert.equal(desk.reads, 1)
+    assert.equal(desk.currentDesktop('A'), 2)
+  })
+
+  for (const directMove of [true, false]) {
+    it(`skips another plain launch after opening the app (direct: ${directMove})`, async () => {
+      let opens = 0
+      const { desk, statuses, clock } = await run(
+        layout({ A: [[{ app: SLACK }], [{ app: SLACK }]], B: [[{ app: SLACK }]] }),
+        [disp('A', 2, 0), disp('B', 1, 0, 20)],
+        { directMove: directMove || undefined, onOpen: () => (++opens === 1 ? 1 : 'never') },
+      )
+      assert.deepEqual(statuses, ['opened', 'needs-new-window', 'needs-new-window'])
+      assert.equal(opens, 1)
+      assert.ok(clock.slept <= 50)
+      assert.ok(!desk.calls.some((c) => c.startsWith('step ') || c === 'focus B'))
+    })
+
+    it(`still opens a plain Placement after a failed launch, and honors paths (direct: ${directMove})`, async () => {
+      let opens = 0
+      const { statuses } = await run(
+        layout({ A: [[{ app: NOTION }, { app: NOTION }, { app: NOTION, path: '/work' }]] }),
+        [disp('A', 1, 0)],
+        { directMove: directMove || undefined, onOpen: () => (++opens === 1 ? 'fail' : 1) },
+      )
+      assert.deepEqual(statuses, ['failed', 'opened', 'opened'])
+    })
+  }
+
+  it('explains why a movable window stayed misplaced when its Display could not be reached', async () => {
+    for (const focusFails of [false, true]) {
+      const a = disp('A', 2, 0)
+      a.desktops[0]!.windows.push(win(1, SLACK))
+      const desk = new FakeDesk([a], { stuck: ['A'] })
+      if (focusFails)
+        desk.focusDisplay = async () => {
+          throw new Error('unavailable')
+        }
+      const result = await apply(layout({ A: [[], [{ app: SLACK }, { app: NOTION }]] }), desk, {
+        clock: fakeClock(),
+      })
+      const [move, open] = placementsOf(result.displays)
+      assert.equal(move!.status, 'misplaced')
+      assert.equal(move!.windowId, 1)
+      assert.match(move!.error!, focusFails ? /focus/ : /switch/)
+      assert.equal(open!.status, 'failed')
+    }
+  })
+
+  it('reports actual Desktop changes after a batch stops part way', async () => {
+    const desk = new FakeDesk([disp('A', 1, 0), disp('B', 3, 0, 20)], { batchDesktops: true })
+    desk.addDesktops = async (uuid) => {
+      await desk.addDesktop(uuid)
+      throw new Error('interrupted')
+    }
+    desk.removeDesktops = async (uuid, ids) => {
+      await desk.removeDesktop(uuid, ids[0]!)
+      throw new Error('interrupted')
+    }
+    const { displays } = await apply(layout({ A: [[], [], []], B: [[]] }), desk, { clock: fakeClock() })
+    assert.equal(displays[0]!.desktopsAdded, 1)
+    assert.equal(displays[1]!.desktopsRemoved, 1)
+    assert.equal(displays[1]!.desktopsKept, 1)
+    for (const d of displays) assert.match(d.desktopsError!, /interrupted/)
+  })
+
+  it('stops adding when a driver returns without a new Desktop, and continues on other Displays', async () => {
+    const desk = new FakeDesk([disp('A', 1, 0), disp('B', 1, 0, 20)])
+    let attempts = 0
+    desk.addDesktop = async () => {
+      if (++attempts > 1) throw new Error('unexpected second add')
+    }
+    const { displays } = await apply(layout({ A: [[], [{ app: NOTION }]], B: [[{ app: SLACK }]] }), desk, {
+      clock: fakeClock(),
+    })
+    assert.equal(attempts, 1)
+    assert.equal(displays[0]!.desktopsAdded, undefined)
+    assert.match(displays[0]!.desktopsError!, /did not increase/)
+    assert.deepEqual(
+      placementsOf(displays).map((p) => p.status),
+      ['desktop-missing', 'opened'],
+    )
+  })
+
   it('steps directly to the target Desktop, opens, fills the screen and returns to the start', async () => {
     const { desk, result, statuses } = await run(layout({ A: [[], [{ app: SLACK }], []] }), [disp('A', 3, 2)])
     assert.deepEqual(statuses, ['opened'])
@@ -127,6 +329,7 @@ describe('apply', () => {
     })
     assert.deepEqual(statuses, ['moved'])
     assert.match(placementsOf(result.displays)[0]!.error!, /moved, but could not fit it to this Display/)
+    assert.match(result.summary, /1 warning/)
   })
 
   it('keeps a window the Dock would not move misplaced, with the reason, and does not count it as a failure', async () => {
@@ -140,6 +343,44 @@ describe('apply', () => {
     assert.match(p.error!, /could not move notion\.id here: the app has a Dock assignment of its own/)
     assert.deepEqual(p.foundOn, { display: 'A', displayName: 'A', desktop: 1 })
     assert.equal(result.returnedToStart, true)
+  })
+
+  it('locates the original window even when the Dock moved it elsewhere before reporting an error', async () => {
+    const a = disp('A', 2, 0)
+    a.desktops[0]!.windows.push(win(2, NOTION))
+    const desk = new FakeDesk([a, disp('B', 1, 0, 20)])
+    desk.moveWindow = async () => {
+      const source = desk.displays[0]!.desktops[0]!
+      desk.displays[1]!.desktops[0]!.windows.push(source.windows.pop()!)
+      source.windows.push(win(7, NOTION))
+      throw new Error('the window did not arrive')
+    }
+    const result = await apply(layout({ A: [[], [{ app: NOTION }]], B: [[]] }), desk, { clock: fakeClock() })
+    const [p] = placementsOf(result.displays)
+    assert.equal(p!.status, 'misplaced')
+    assert.equal(p!.windowId, 2)
+    assert.equal(p!.movable, undefined)
+    assert.deepEqual(p!.foundOn, { display: 'B', displayName: 'B', desktop: 1 })
+    assert.match(p!.error!, /did not arrive/)
+  })
+
+  it('keeps the Dock cleanup warning without claiming that a window that landed is still elsewhere', async () => {
+    const a = disp('A', 2, 0)
+    a.desktops[0]!.windows.push(win(2, NOTION))
+    const desk = new FakeDesk([a])
+    const move = desk.moveWindow.bind(desk)
+    desk.moveWindow = async (...args) => {
+      await move(...args)
+      throw new Error('could not clear the Dock assignment; set it back to None')
+    }
+    const result = await apply(layout({ A: [[], [{ app: NOTION }]] }), desk, { clock: fakeClock() })
+    const [p] = placementsOf(result.displays)
+    assert.equal(p!.status, 'moved')
+    assert.equal(p!.foundOn, undefined)
+    assert.equal(p!.movable, undefined)
+    assert.match(p!.error!, /set it back to None/)
+    assert.doesNotMatch(p!.error!, /drag it here/)
+    assert.equal(desk.notifications[0]!.title, 'deskset: desk mostly ready')
   })
 
   it('adds the Desktops the Display lacks, then opens the Placements on them', async () => {
@@ -205,6 +446,41 @@ describe('apply', () => {
     )
   })
 
+  for (const stuck of [false, true]) {
+    it(`does not bring a browser to another Display's wrong Desktop after activation (stuck: ${stuck})`, async () => {
+      const desk = new FakeDesk([disp('A', 1, 0), disp('B', 2, 0, 20)], {
+        openOn: 'A',
+        stuck: stuck ? ['B'] : [],
+      })
+      const open = desk.open.bind(desk)
+      desk.open = async (p) => {
+        await open(p)
+        desk.displays[1]!.current = 1
+      }
+      const result = await apply(layout({ A: [[]], B: [[{ app: CHROME }], []] }), desk, {
+        clock: fakeClock(),
+      })
+      assert.equal(desk.displays[1]!.desktops[1]!.windows.length, 0)
+      assert.equal(desk.calls.includes('bring 9000 B'), !stuck)
+      assert.equal(placementsOf(result.displays)[0]!.status, stuck ? 'failed' : 'opened')
+    })
+  }
+
+  it('checks the active Desktop again before rescuing a failed direct move', async () => {
+    const desk = new FakeDesk([disp('A', 1, 0), disp('B', 2, 0, 20)], { directMove: true, openOn: 'A' })
+    desk.moveWindowToSpace = async () => {
+      desk.displays[1]!.current = 1
+      throw new Error('the window did not arrive')
+    }
+    const result = await apply(layout({ A: [[]], B: [[{ app: CHROME }], []] }), desk, { clock: fakeClock() })
+    assert.equal(
+      desk.calls.some((c) => c.startsWith('bring ')),
+      false,
+    )
+    assert.equal(desk.displays[1]!.desktops[1]!.windows.length, 0)
+    assert.equal(placementsOf(result.displays)[0]!.status, 'failed')
+  })
+
   it('does not fill the screen on a Desktop with more than one Placement', async () => {
     const { desk, statuses } = await run(layout({ A: [[{ app: SLACK }, { app: NOTION }]] }), [
       disp('A', 1, 0),
@@ -241,10 +517,16 @@ describe('apply', () => {
     assert.equal(desk.notifications[0]!.title, 'deskset: some apps did not open')
   })
 
+  it('checks immediately after a launch on the switching path', async () => {
+    const { clock, statuses } = await run(layout({ A: [[{ app: SLACK }]] }), [disp('A', 1, 0)])
+    assert.deepEqual(statuses, ['opened'])
+    assert.equal(clock.slept, 0)
+  })
+
   it('accepts a window that shows up after several polls', async () => {
     const { clock, statuses } = await run(layout({ A: [[{ app: SLACK }]] }), [disp('A', 1, 0)], { onOpen: 4 })
     assert.deepEqual(statuses, ['opened'])
-    assert.equal(clock.slept, 4 * 50)
+    assert.equal(clock.slept, 3 * 50)
   })
 
   it('does not count a new window that lands on another Desktop', async () => {
@@ -416,6 +698,49 @@ describe('goToSpace', () => {
 })
 
 describe('apply direct bridged move & batching (ADR-0006)', () => {
+  it('checks ready windows immediately in one shared read and only waits for slow windows', async () => {
+    const l = layout({ A: [[{ app: SLACK }, { app: NOTION }, { app: CHROME }]] })
+    for (const after of [1, 3]) {
+      const { clock, desk, statuses } = await run(l, [disp('A', 1, 0)], {
+        directMove: true,
+        onOpen: (p) => (p.app === NOTION ? after : 1),
+      })
+      assert.deepEqual(statuses, ['opened', 'opened', 'opened'])
+      assert.equal(clock.slept, (after - 1) * 50)
+      assert.equal(desk.reads, after + 2, 'one initial, shared polls and one final read')
+    }
+  })
+
+  it('does not move a second restored browser window as the next requested URL', async () => {
+    const desk = new FakeDesk([disp('A', 3, 0)], { directMove: true })
+    const open = desk.open.bind(desk)
+    let opens = 0
+    desk.open = async (p) => {
+      await open(p)
+      if (++opens === 1) desk.displays[0]!.desktops[1]!.windows.push(win(77, CHROME))
+    }
+    const l = layout({
+      A: [[{ app: CHROME, url: 'https://a.example/' }], [{ app: CHROME, url: 'https://b.example/' }], []],
+    })
+    const result = await apply(l, desk, { clock: fakeClock() })
+    const [first, second] = placementsOf(result.displays)
+    assert.equal(first!.windowId, 9000)
+    assert.equal(second!.windowId, 9001)
+    assert.equal(desk.displays[0]!.desktops[1]!.windows.at(-1)!.url, 'https://b.example/')
+    assert.ok(!desk.calls.some((call) => call.includes(' 77 ')))
+  })
+
+  it('does not report a verified return when the last read after a direct launch failed', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)], { directMove: true })
+    const read = desk.readState.bind(desk)
+    desk.readState = async () => {
+      if (desk.reads >= 2) throw new Error('unavailable')
+      return read()
+    }
+    const result = await apply(layout({ A: [[{ app: SLACK }], []] }), desk, { clock: fakeClock() })
+    assert.equal(result.returnedToStart, false)
+  })
+
   it('moves movable Misplaced Windows directly without switching Desktops or touching the Dock', async () => {
     const a = disp('A', 3, 2)
     const b = disp('B', 2, 0, 20)
