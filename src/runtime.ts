@@ -1,12 +1,12 @@
 // The one service layer the CLI and the Panel share. Tests pass fakes through RuntimeDeps.
-import { type ApplyTimings, apply, realClock } from './core/apply.ts'
-import { AT_LOGIN_TIMINGS, type AtLoginTimings, waitForReady } from './core/at-login.ts'
+import type { ApplyTimings } from './core/apply.ts'
+import type { AtLoginTimings } from './core/at-login.ts'
 import { type DoctorReport, runDoctor } from './core/doctor.ts'
 import { execCommand } from './core/exec.ts'
 import { type LayoutRead, readLayout, requireLayout, writeLayout } from './core/layout.ts'
 import { type Env, type Paths, resolvePaths } from './core/paths.ts'
 import { plan } from './core/plan.ts'
-import { DOCK_SETTINGS, disableDockSettings, readDockSetting } from './core/settings.ts'
+import { DOCK_SETTINGS } from './core/settings.ts'
 import { diff, findDisplay, forgetDisplay, mergeSnapshot, type SnapshotScope } from './core/snapshot.ts'
 import type {
   ApplyResult,
@@ -21,7 +21,8 @@ import type {
   Plan,
 } from './core/types.ts'
 import { withApplyLock } from './macos/apply-lock.ts'
-import * as macos from './macos/index.ts'
+import { checkLayoutTarget, readPlugins } from './plugins/config.ts'
+import type { Plugins } from './plugins/registry.ts'
 
 export interface RuntimeDeps {
   env?: Env
@@ -71,6 +72,8 @@ export interface RuntimeInspect {
 
 export interface Runtime {
   paths: Paths
+  /** Local policy for hosts mounting the Panel. Never serialized to a client. */
+  plugins?(): Promise<Pick<Plugins, 'enabled'>>
   readLayout(): Promise<LayoutRead>
   status(): Promise<StatusResult>
   /**
@@ -79,7 +82,7 @@ export interface Runtime {
    */
   inspect?(): Promise<RuntimeInspect>
   /** Throws `apply-running` while another Apply (any process) holds the lock in `paths.cacheDir`. */
-  apply(opts?: { atLogin?: boolean }): Promise<ApplyRun>
+  apply(opts?: { atLogin?: boolean; hotkey?: boolean }): Promise<ApplyRun>
   /**
    * `display` omitted: every connected Display; `true`: the New Displays only; a name or UUID: that connected Display.
    * Displays that are not connected keep their Layout entry in every case (ADR-0005).
@@ -100,21 +103,45 @@ export interface Runtime {
 export function createRuntime(deps: RuntimeDeps = {}): Runtime {
   const env = deps.env ?? process.env
   const paths = resolvePaths(env)
-  const driver = deps.driver ?? macos.createDriver(env)
-  const hammerspoon = deps.hammerspoon ?? macos.createHammerspoonProbe(env)
-  const installProbe = deps.install ?? macos.createInstallProbe(env)
   const run = deps.run ?? execCommand
-  const clock = deps.clock ?? realClock
-  const icons = deps.icons ?? macos.createIconSource(env)
-  const load = () => readLayout(paths.layoutFile)
+  const plugins = () => readPlugins(paths)
+  const read = async () =>
+    deps.driver ? deps.driver.readState() : (await import('./macos/desk-read.ts')).readDesk(env)
+  const load = async () => {
+    await checkLayoutTarget(paths)
+    return readLayout(paths.layoutFile)
+  }
+  const probe = async (host: Plugins) =>
+    deps.hammerspoon ?? (await host.load('automation')).createHammerspoonProbe(env)
+  let icons = deps.icons
+  const diagnose = async (layout: LayoutRead, readState: () => Promise<DeskState>) => {
+    const host = await plugins()
+    const checks = host.enabled('automation')
+    const hotkey = host.enabled('hotkey')
+    const atLogin = host.enabled('at-login')
+    const settings = host.enabled('dock-settings') ? await host.load('dock-settings') : undefined
+    return runDoctor({
+      layout,
+      readState,
+      hotkey,
+      atLogin,
+      syncDesktops: host.enabled('desktop-sync'),
+      hammerspoon: checks ? await probe(host) : undefined,
+      install: checks
+        ? (deps.install ?? (await host.load('automation')).createInstallProbe(env, { hotkey, atLogin }))
+        : undefined,
+      dockSetting: settings ? (setting) => settings.readDockSetting(run, setting) : undefined,
+    })
+  }
 
   return {
     paths,
+    plugins: async () => ({ enabled: (await plugins()).enabled }),
     readLayout: load,
 
     async status() {
       const layout = requireLayout(await load())
-      return { layoutPath: paths.layoutFile, plan: plan(layout, await driver.readState()) }
+      return { layoutPath: paths.layoutFile, plan: plan(layout, await read()) }
     },
 
     async inspect() {
@@ -128,17 +155,11 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
       // Share one `readState()` promise between Plan and Doctor when the layout is valid.
       let sharedDesk: Promise<DeskState> | undefined
       const readShared = () => {
-        if (!sharedDesk) sharedDesk = driver.readState()
+        if (!sharedDesk) sharedDesk = read()
         return sharedDesk
       }
       const doctorPromise = layout
-        ? runDoctor({
-            layout,
-            hammerspoon,
-            install: installProbe,
-            readState: readShared,
-            dockSetting: (setting) => readDockSetting(run, setting),
-          }).then(
+        ? diagnose(layout, readShared).then(
             (doctor) => ({ doctor }),
             (doctorError: unknown) => ({ doctorError }),
           )
@@ -161,20 +182,34 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
     },
 
     async apply(opts = {}) {
+      const host = await plugins()
+      host.require('automation')
+      if (opts.atLogin) host.require('at-login')
+      if (opts.hotkey) host.require('hotkey')
       const layout = requireLayout(await load())
       // The login wait is inside the lock, so the hotkey cannot start a second Apply meanwhile.
       return withApplyLock(paths.cacheDir, async () => {
+        const { apply, realClock } = await import('./core/apply.ts')
+        const clock = deps.clock ?? realClock
+        const driver = deps.driver ?? (await host.load('automation')).createDriver(env, { plugins: host })
         let missingDisplays: string[] | undefined
-        if (opts.atLogin)
-          ({ missingDisplays } = await waitForReady(
+        if (opts.atLogin) {
+          const { waitForReady, AT_LOGIN_TIMINGS } = await host.load('at-login')
+          const ready = await waitForReady(
             layout,
-            hammerspoon,
+            await probe(host),
             () => driver.readState(),
             clock,
             deps.atLogin ?? AT_LOGIN_TIMINGS,
-          ))
+          )
+          missingDisplays = ready.missingDisplays
+        }
         const result = await apply(layout, driver, {
           clock,
+          syncDesktops: host.enabled('desktop-sync'),
+          fitWindows: host.enabled('window-fit'),
+          directMoves: host.enabled('direct-move'),
+          notify: host.enabled('notifications'),
           ...(deps.timings ? { timings: deps.timings } : {}),
         })
         return { layoutPath: paths.layoutFile, result, ...(missingDisplays ? { missingDisplays } : {}) }
@@ -184,7 +219,7 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
     async planSnapshot(opts = {}) {
       const before = await load()
       const ignore = before.status === 'ok' ? before.layout.ignore : []
-      const state = await driver.readState()
+      const state = await read()
       const scope: SnapshotScope =
         opts.display === undefined
           ? { kind: 'all' }
@@ -217,24 +252,39 @@ export function createRuntime(deps: RuntimeDeps = {}): Runtime {
       return { path: paths.layoutFile, previous: 'ok', layout, changes, needsConfirm: changes.length > 0 }
     },
 
-    writeSnapshot: (p) => writeLayout(p.path, p.layout),
+    async writeSnapshot(p) {
+      await checkLayoutTarget(paths, p.path)
+      await writeLayout(p.path, p.layout)
+    },
 
-    doctor: async () =>
-      runDoctor({
-        layout: await load(),
-        hammerspoon,
-        install: installProbe,
-        readState: () => driver.readState(),
-        dockSetting: (setting) => readDockSetting(run, setting),
-      }),
+    doctor: async () => diagnose(await load(), read),
 
-    fixSettings: (findingIds) =>
-      disableDockSettings(
+    async fixSettings(findingIds) {
+      const { disableDockSettings } = await (await plugins()).load('dock-settings')
+      await disableDockSettings(
         run,
         DOCK_SETTINGS.filter((s) => findingIds.includes(`settings.${s.id}`)),
-      ),
-    install: ({ yes }) => macos.install({ yes, env }),
-    uninstall: () => macos.uninstall({ env }),
-    appIcon: icons,
+      )
+    },
+    async install({ yes }) {
+      const host = await plugins()
+      host.require('automation')
+      return (await host.load('automation')).install({
+        yes,
+        env,
+        hotkey: host.enabled('hotkey'),
+        atLogin: host.enabled('at-login'),
+      })
+    },
+    uninstall: async () => (await import('./macos/install.ts')).uninstall({ env }),
+    async appIcon(id) {
+      const host = await plugins()
+      if (!host.enabled('app-icons')) return undefined
+      if (!icons) {
+        const { createIconSource } = await host.load('app-icons')
+        icons ??= createIconSource(env)
+      }
+      return icons(id)
+    },
   }
 }

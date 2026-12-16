@@ -40,6 +40,10 @@ export const realClock: Clock = {
 export interface ApplyOptions {
   clock?: Clock
   timings?: Partial<ApplyTimings>
+  syncDesktops?: boolean
+  directMoves?: boolean
+  fitWindows?: boolean
+  notify?: boolean
 }
 
 interface OpenJob {
@@ -92,7 +96,11 @@ export async function apply(
     state = await driver.readState()
     return state
   }
-  const fits = await fitDesktops(layout, driver, state, read)
+  const fits =
+    opts.syncDesktops === false
+      ? new Map<string, DesktopFit>()
+      : await fitDesktops(layout, driver, state, read)
+  const fitWindows = opts.fitWindows !== false
   const planned = plan(layout, state)
   // `open` Placements stay `open` here until they are opened or failed; `settle` makes sure none is left.
   const displays: PendingDisplay[] = planned.displays.map((d) => ({
@@ -109,17 +117,17 @@ export async function apply(
     if (hasWork) {
       const record = trackLaunches(displays)
       let directAvailable = false
-      if (typeof driver.moveWindowToSpace === 'function') {
+      if (opts.directMoves !== false && typeof driver.moveWindowToSpace === 'function') {
         directAvailable = driver.canMoveDirectly ? await driver.canMoveDirectly().catch(() => false) : true
       }
 
       if (directAvailable) {
-        await runDirect(layout, displays, driver, state, read, clock, timings, record)
+        await runDirect(fitWindows, displays, driver, state, read, clock, timings, record)
       }
 
       // Any remaining work (when direct move is unsupported, or a window failed direct move and needs Dock fallback)
       // runs through the shortest-direction Desktop-switching path.
-      await runBySwitching(layout, displays, driver, () => state, read, clock, timings, record)
+      await runBySwitching(fitWindows, displays, driver, () => state, read, clock, timings, record)
     }
   } finally {
     // Check every connected Display whose current Space drifted from start (including macOS auto-swoosh during direct
@@ -138,7 +146,7 @@ export async function apply(
     state.displays.filter((d) => !known.has(d.uuid)).map((d) => d.name),
   )
   try {
-    await driver.notify(summary.title, summary.body)
+    if (opts.notify !== false) await driver.notify(summary.title, summary.body)
   } catch {
     // The summary is also printed; a failed notification is not worth failing Apply for.
   }
@@ -153,7 +161,7 @@ export async function apply(
  * if direct move becomes `unsupported` mid-run, unopened Placements stay `open` for the switching fallback.
  */
 async function runDirect(
-  layout: Layout,
+  fitWindows: boolean,
   displays: PendingDisplay[],
   driver: DeskDriver,
   initialState: DeskState,
@@ -192,11 +200,11 @@ async function runDirect(
   // 2. Collect all missing `open` Placements and group them by bundle id: different apps launch concurrently, while
   //    multiple Placements of the same app run sequentially so URL/path identity stays deterministic.
   const groups = new Map<string, OpenJob[]>()
-  for (const [di, display] of displays.entries()) {
+  for (const display of displays) {
     for (const desk of display.desktops) {
       const targetSpaceId = desk.spaceId
       if (targetSpaceId === undefined) continue
-      const single = layout.displays[di]!.desktops[desk.index - 1]!.placements.length === 1
+      const single = fitWindows && desk.placements.length === 1
       for (const [pi, p] of desk.placements.entries()) {
         if (p.status !== 'open') continue
         const list = groups.get(p.placement.app) ?? []
@@ -499,7 +507,7 @@ function findNewWindow(
  * Windows via the Dock.
  */
 async function runBySwitching(
-  layout: Layout,
+  fitWindows: boolean,
   displays: PendingDisplay[],
   driver: DeskDriver,
   getState: () => DeskState,
@@ -508,7 +516,7 @@ async function runBySwitching(
   timings: ApplyTimings,
   record: (result: AppliedPlacement) => void,
 ): Promise<void> {
-  for (const [di, display] of displays.entries()) {
+  for (const display of displays) {
     const rawWork = display.desktops.filter((desk) => desk.placements.some(isWork))
     if (rawWork.length === 0) continue
     try {
@@ -524,7 +532,7 @@ async function runBySwitching(
     )
     for (const desk of work) {
       const target = desk.spaceId!
-      const single = layout.displays[di]!.desktops[desk.index - 1]!.placements.length === 1
+      const single = fitWindows && desk.placements.length === 1
       for (const [pi, p] of desk.placements.entries()) {
         if (!isWork(p)) continue
         // Checked freshly before every open or move: activating an app or moving a window can take the Display to

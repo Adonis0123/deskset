@@ -10,6 +10,10 @@ disable-model-invocation: true
 
 `deskset` keeps a Layout in `~/.config/deskset/layout.json`: each Display (by UUID), its Desktops in Mission Control order, and the apps (Placements) on each. `apply` adds missing Desktops, removes empty extra ones, opens what is missing on its Desktop and moves a misplaced window when its app has only that one; it never closes apps. macOS only, Node 22.18+, Hammerspoon.
 
+If `deskset` is not on PATH, resolve this Skill's real file location, including symlinks. Its package root is two directories above `skills/deskset/`. Verify the package name is `deskset`, then use `node <package-root>/src/cli/main.ts` in a checkout or `node <package-root>/dist/src/cli/main.js` in a built package. Do not assume the task started in a checkout.
+
+Run `deskset plugins --json` to see available operations. An off plugin is a user choice. Do not turn it on to work around a refusal. Plugin preferences live beside the default layout in `config.json`, independent of `DESKSET_LAYOUT`. Do not copy private configuration, desktop dumps or machine paths into the repository.
+
 ## Hard rules
 
 - **Apply takes over the screen** for a few seconds: it switches Desktops, opens Mission Control and Dock menus, and moves the mouse. Tell the user before running `deskset apply`, and do not run it while they are typing.
@@ -33,6 +37,6 @@ Every `--json` output has `schemaVersion: 1`; an error is `{ "schemaVersion": 1,
 | Drop a monitor from the layout | `deskset forget --display "<name>" --json` (exits 10) | `references/layout.md` |
 | Check or repair the setup | `deskset doctor --json`, then `--fix` after they agree | `references/setup.md` |
 | Install or remove the hotkey (Ctrl+Opt+Cmd+D) and login item | `deskset install` / `deskset uninstall` | `references/setup.md` |
-| See it in a browser | `deskset ui` (127.0.0.1:43121) | — |
+| See it in a browser | `deskset ui` (prints its local URL) | — |
 
 Read only the reference the task needs.

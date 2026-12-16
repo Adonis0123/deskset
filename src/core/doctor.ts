@@ -13,11 +13,14 @@ import type {
 
 export interface DoctorInput {
   layout: LayoutRead
-  hammerspoon: HammerspoonProbe
-  install: InstallProbe
+  hammerspoon?: HammerspoonProbe
+  install?: InstallProbe
+  atLogin?: boolean
+  hotkey?: boolean
+  syncDesktops?: boolean
   readState: () => Promise<DeskState>
   /** True when the Mission Control setting is on (deskset needs it off). */
-  dockSetting: (setting: DockSetting) => Promise<boolean>
+  dockSetting?: (setting: DockSetting) => Promise<boolean>
 }
 
 export interface DoctorReport {
@@ -27,10 +30,10 @@ export interface DoctorReport {
 
 export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const [hsFindings, layoutAndDisplays, settingFindings, installFindings] = await Promise.all([
-    checkHammerspoon(input.hammerspoon),
-    checkLayoutAndDisplays(input.layout, input.readState),
-    checkSettings(input.dockSetting),
-    checkInstall(input.install),
+    input.hammerspoon ? checkHammerspoon(input.hammerspoon, input.atLogin) : [],
+    checkLayoutAndDisplays(input.layout, input.readState, input.syncDesktops),
+    input.dockSetting ? checkSettings(input.dockSetting) : [],
+    input.install ? checkInstall(input.install, input.hotkey, input.atLogin) : [],
   ])
   const findings = [...hsFindings, ...layoutAndDisplays, ...settingFindings, ...installFindings]
   return { status: worst(findings), findings }
@@ -39,6 +42,7 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
 async function checkLayoutAndDisplays(
   layout: LayoutRead,
   readState: () => Promise<DeskState>,
+  syncDesktops = true,
 ): Promise<Finding[]> {
   const findings: Finding[] = []
   if (layout.status === 'missing') {
@@ -95,14 +99,18 @@ async function checkLayoutAndDisplays(
           level: 'warn',
           id: `display.${spec.uuid}.desktops`,
           message: `Display ${spec.name} has ${have} Desktop${have === 1 ? '' : 's'}, the layout needs ${need}`,
-          fix: 'run `deskset apply`, which adds the missing Desktops in Mission Control',
+          fix: !syncDesktops
+            ? 'add the missing Desktops manually in Mission Control, or run `deskset snapshot` to keep the current count'
+            : 'run `deskset apply`, which adds the missing Desktops in Mission Control',
         })
       else if (have > need)
         findings.push({
           level: 'warn',
           id: `display.${spec.uuid}.desktops`,
           message: `Display ${spec.name} has ${have} Desktops, the layout needs ${need}`,
-          fix: 'run `deskset apply`, which removes the extra Desktops at the end while they are empty; move or close the windows on any you want gone, or run `deskset snapshot` to keep them in the layout',
+          fix: !syncDesktops
+            ? 'remove unused Desktops manually in Mission Control, or run `deskset snapshot` to keep the current count'
+            : 'run `deskset apply`, which removes the extra Desktops at the end while they are empty; move or close the windows on any you want gone, or run `deskset snapshot` to keep them in the layout',
         })
       else
         findings.push({
@@ -151,28 +159,35 @@ async function checkSettings(dockSetting: (setting: DockSetting) => Promise<bool
   )
 }
 
-async function checkInstall(install: InstallProbe): Promise<Finding[]> {
+async function checkInstall(install: InstallProbe, hotkey = true, atLogin = true): Promise<Finding[]> {
   const entries = [
-    ['install.init-lua', '~/.hammerspoon/init.lua (hotkey Ctrl+Opt+Cmd+D)', () => install.initLua()],
+    [
+      'install.init-lua',
+      hotkey ? '~/.hammerspoon/init.lua (hotkey Ctrl+Opt+Cmd+D)' : '~/.hammerspoon/init.lua (IPC)',
+      () => install.initLua(),
+    ],
     ['install.launch-agent', 'the login LaunchAgent', () => install.launchAgent()],
   ] as const
   return Promise.all(
-    entries.map(async ([id, what, read]): Promise<Finding> => {
-      try {
-        return installFinding(id, what, await read())
-      } catch (err) {
-        return {
-          level: 'warn',
-          id,
-          message: `could not check ${what}: ${message(err)}`,
-          fix: 'check that the file is readable, then run `deskset install`',
+    entries
+      .filter(([id]) => atLogin || id !== 'install.launch-agent')
+      .map(async ([id, what, read]): Promise<Finding> => {
+        try {
+          return installFinding(id, what, await read())
+        } catch (err) {
+          return {
+            level: 'warn',
+            id,
+            message: `could not check ${what}: ${message(err)}`,
+            fix: 'check that the file is readable, then run `deskset install`',
+          }
         }
-      }
-    }),
+      }),
   )
 }
 
-async function checkHammerspoon(hs: HammerspoonProbe): Promise<Finding[]> {
+async function checkHammerspoon(hs: HammerspoonProbe, atLogin = true): Promise<Finding[]> {
+  const startAdvice = atLogin ? 'open Hammerspoon and turn on "Launch at login"' : 'open Hammerspoon'
   const fail = (id: string, message: string, fix: string): Finding[] => [{ level: 'fail', id, message, fix }]
   /** A probe that throws counts as a `no`, with the error added to the message. */
   const check = async (probe: () => Promise<boolean>): Promise<{ ok: boolean; why: string }> => {
@@ -185,7 +200,7 @@ async function checkHammerspoon(hs: HammerspoonProbe): Promise<Finding[]> {
   if (!hs.installed())
     return fail(
       'hammerspoon.installed',
-      'Hammerspoon is not installed; deskset uses it to read and switch Desktops',
+      'Hammerspoon is not installed. Install it to switch Desktops and position windows',
       'install it (`brew install --cask hammerspoon` or https://www.hammerspoon.org), then run `deskset install`',
     )
   if (hs.check) {
@@ -199,12 +214,7 @@ async function checkHammerspoon(hs: HammerspoonProbe): Promise<Finding[]> {
         'run `deskset install`, then choose Reload Config in the Hammerspoon menu',
       )
     }
-    if (!combined.running)
-      return fail(
-        'hammerspoon.running',
-        'Hammerspoon is not running',
-        'open Hammerspoon and turn on "Launch at login"',
-      )
+    if (!combined.running) return fail('hammerspoon.running', 'Hammerspoon is not running', startAdvice)
     if (!combined.ipc)
       return fail(
         'hammerspoon.ipc',
@@ -229,12 +239,7 @@ async function checkHammerspoon(hs: HammerspoonProbe): Promise<Finding[]> {
       },
     ]
   }
-  if (!hs.running())
-    return fail(
-      'hammerspoon.running',
-      'Hammerspoon is not running',
-      'open Hammerspoon and turn on "Launch at login"',
-    )
+  if (!hs.running()) return fail('hammerspoon.running', 'Hammerspoon is not running', startAdvice)
   const ipc = await check(() => hs.ipc())
   if (!ipc.ok)
     return fail(

@@ -4,14 +4,12 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { BUNDLE_ID } from '../core/icon-id.ts'
 import type { Env } from '../core/paths.ts'
 import { cacheDir, nativeBinary } from './native.ts'
 import { LineWorker } from './worker.ts'
 
 export const ICON_SIZE = 128
-
-/** Characters a bundle id may have; anything else is refused before it reaches a path or a command. */
-export const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 
 export interface IconSourceDeps {
   /** Runs native/app-icon.swift with these arguments; tests pass a fake. */

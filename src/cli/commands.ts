@@ -4,6 +4,8 @@ import { tildify } from '../core/paths.ts'
 import { countStatuses } from '../core/plan.ts'
 import { settingsFixes } from '../core/settings.ts'
 import type { InstallResult } from '../core/types.ts'
+import { readPlugins, setPlugins } from '../plugins/config.ts'
+import { isPluginId } from '../plugins/registry.ts'
 import type { Runtime, SnapshotPlan } from '../runtime.ts'
 import { type ParsedArgs, UsageError } from './args.ts'
 import { c, cErr, deskLines, doctorLines, planSummary } from './format.ts'
@@ -38,12 +40,14 @@ export async function cmdStatus(a: ParsedArgs, ctx: Ctx): Promise<number> {
 
 export async function cmdApply(a: ParsedArgs, ctx: Ctx): Promise<number> {
   noPositionals(a, 'deskset apply [--dry-run] [--at-login] [--json]')
+  if (a.flags.has('hotkey') && (a.flags.has('at-login') || a.flags.has('dry-run')))
+    throw new UsageError('use --hotkey only for the Hammerspoon shortcut')
   if (a.flags.has('dry-run')) {
     if (a.flags.has('at-login')) throw new UsageError('--dry-run and --at-login cannot be used together')
     return cmdStatus(a, ctx)
   }
   const rt = ctx.runtime()
-  const run = await rt.apply({ atLogin: a.flags.has('at-login') })
+  const run = await rt.apply({ atLogin: a.flags.has('at-login'), hotkey: a.flags.has('hotkey') })
   const n = countStatuses(run.result.displays)
   const failed = (n.timeout ?? 0) + (n.failed ?? 0)
   if (a.flags.has('json')) json(ctx.io, run)
@@ -173,6 +177,32 @@ export async function cmdUninstall(a: ParsedArgs, ctx: Ctx): Promise<number> {
   return 0
 }
 
+export async function cmdPlugins(a: ParsedArgs, ctx: Ctx): Promise<number> {
+  const [action = 'list', ...ids] = a.positionals
+  if (
+    !['list', 'enable', 'disable'].includes(action) ||
+    (action === 'list') !== (ids.length === 0) ||
+    !ids.every(isPluginId)
+  )
+    throw new UsageError(
+      'usage: deskset plugins [list | enable <id>... | disable <id>...]; run `deskset plugins` to see the IDs',
+    )
+  const { paths } = ctx.runtime()
+  const host =
+    action === 'list' ? await readPlugins(paths) : await setPlugins(paths, ids, action === 'enable')
+  const plugins = host.list()
+  if (a.flags.has('json')) json(ctx.io, { plugins })
+  else {
+    for (const p of plugins) {
+      const status = p.enabled ? 'on' : p.configured ? `off (requires ${p.parent})` : 'off'
+      ctx.io.out(`${p.id}  ${status}  ${p.description}`)
+    }
+    if (ids.includes('hotkey') || ids.includes('at-login'))
+      ctx.io.out('Run `deskset install` to preview changes to the installed shortcut or login item.')
+  }
+  return 0
+}
+
 export async function cmdUi(a: ParsedArgs, ctx: Ctx): Promise<number> {
   noPositionals(a, 'deskset ui [--port <n>]')
   const raw = a.flags.get('port')
@@ -182,11 +212,12 @@ export async function cmdUi(a: ParsedArgs, ctx: Ctx): Promise<number> {
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       throw new UsageError(`--port must be a number from 1 to 65535, not "${String(raw)}"`)
   }
-  const { startPanelServer } = await import('../panel/server.ts')
+  const plugins = await readPlugins(ctx.runtime().paths)
+  const { startPanelServer } = await plugins.load('panel')
   const server = await startPanelServer({
-    runtime: ctx.runtime(),
+    runtime: ctx.runtime,
     log: (s) => ctx.io.err(s),
-    ...(port ? { port } : {}),
+    port: port ?? plugins.panelPort,
   })
   if (server.reused) {
     ctx.io.out(`deskset panel is already running at ${server.url}`)

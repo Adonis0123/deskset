@@ -17,13 +17,22 @@
   },
   "files": [
     "ai-tasks.json",
-    "native",
-    "dist",
-    "hammerspoon",
-    "skills"
+    "native/app-icon.swift",
+    "native/desk-read.swift",
+    "native/desk-move.m",
+    "dist/src/**/*.js",
+    "dist/src/**/*.d.ts",
+    "hammerspoon/deskset.lua",
+    "skills/deskset/SKILL.md",
+    "skills/deskset/agents/openai.yaml",
+    "skills/deskset/references/layout.md",
+    "skills/deskset/references/setup.md",
+    "README.zh-CN.md",
+    "NOTICE.md"
   ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/cli/main.js",
+    "prepack": "node scripts/check-package.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",

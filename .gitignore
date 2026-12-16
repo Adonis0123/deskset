@@ -4,3 +4,14 @@ dist/
 .review-handoff/
 .DS_Store
 .archify/
+
+# Private preferences, layouts and exports
+.deskset/
+config.json
+layout.json
+*.local.json
+*.private.*
+*.deskset-*.tmp
+.env
+.env.*
+!.env.example

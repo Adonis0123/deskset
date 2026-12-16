@@ -1700,3 +1700,75 @@ describe('panel micro-interactions', () => {
     assert.equal(reduced.langBox.querySelector('.ui-lang-glide'), null)
   })
 })
+
+describe('local plugin policy', () => {
+  it('rechecks private preferences across requests and gates all embedded actions', async () => {
+    await withDesk(
+      async (d) => {
+        const cfg = join(d.home, '.config', 'deskset', 'config.json')
+        const set = async (plugins: Record<string, boolean>) =>
+          writeFile(cfg, JSON.stringify({ schemaVersion: 1, plugins, panelPort: 49123 }), { mode: 0o600 })
+        const { port, server, good, state } = await panel(d, { ask: { bridge: 'postMessage' } })
+        try {
+          const first = await state()
+          assert.equal(first.capabilities?.portalAi, true)
+          await set({ automation: false, 'portal-ai': false, 'app-icons': false })
+          const report = await state()
+          assert.deepEqual(report.capabilities, {
+            apply: false,
+            syncDesktops: false,
+            appIcons: false,
+            portalAi: false,
+          })
+          assert.ok(report.plan)
+          assert.equal(report.fixable, false)
+          assert.ok(!JSON.stringify(report).includes('49123'))
+          const applied = await request(port, 'POST', '/api/apply', good, '{}')
+          assert.equal(JSON.parse(applied.text).code, 'plugin-disabled')
+          assert.equal((await request(port, 'GET', `/api/icon/${SLACK}.png`)).status, 404)
+          assert.equal((await request(port, 'POST', '/api/snapshot', good, '{}')).status, 200)
+          const reads = d.desk.reads
+          await set({ panel: false })
+          for (const route of [
+            '/api/state',
+            `/api/icon/${SLACK}.png`,
+            '/api/apply',
+            '/api/snapshot',
+            '/api/doctor/fix',
+          ]) {
+            const get = route === '/api/state' || route.includes('icon')
+            const r = await request(port, get ? 'GET' : 'POST', route, good, get ? undefined : '{}')
+            assert.equal(r.status, 403, route)
+            assert.equal(JSON.parse(r.text).code, 'plugin-disabled')
+          }
+          assert.equal(d.desk.reads, reads)
+          assert.deepEqual(d.desk.calls, [])
+          await set({})
+          assert.ok((await state()).capabilities?.apply)
+        } finally {
+          await close(server)
+        }
+      },
+      { layout, settingOn: true },
+    )
+  })
+
+  it('starts on an OS-selected loopback port and checks the actual bound Host', async () => {
+    await withDesk(async (d) => {
+      const server = await startPanelServer({ runtime: createRuntime(d.deps) })
+      try {
+        const url = new URL(server.url)
+        assert.equal(url.hostname, '127.0.0.1')
+        const port = Number(url.port)
+        assert.ok(port > 0)
+        assert.equal((await request(port, 'GET', '/api/health')).status, 200)
+        assert.equal(
+          (await request(port, 'GET', '/api/health', { host: `example.test:${port}` })).status,
+          403,
+        )
+      } finally {
+        await server.close()
+      }
+    })
+  })
+})

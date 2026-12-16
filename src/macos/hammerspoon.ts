@@ -46,7 +46,7 @@ export function hsError(
 }
 
 /** Matches `M.version` in hammerspoon/deskset.lua; bumping triggers automatic hot-reload in running Hammerspoon. */
-const DESKSET_LUA_VERSION = 3
+const DESKSET_LUA_VERSION = 4
 
 /**
  * Runs Lua in Hammerspoon and returns what it returned, as text. deskset.lua is loaded on first use, so the
@@ -66,7 +66,7 @@ export function hsEval(env: Env, lua: string, timeoutS = 5): Promise<string> {
   const cli = join(app, 'Contents', 'Frameworks', 'hs', 'hs')
   const module = packageFile('hammerspoon', 'deskset.lua')
   // Reload deskset.lua if an older version is still resident in Hammerspoon, keeping hotkey and running task intact.
-  const load = `if not deskset or (deskset.version or 0) < ${DESKSET_LUA_VERSION} then local o, t = deskset and deskset.opts, deskset and deskset.task; if deskset and deskset.hotkey then deskset.hotkey:delete() end; deskset = dofile(${luaString(module)}); if t then deskset.task = t end; if o then deskset.start(o) end end`
+  const load = `if not deskset or (deskset.version or 0) < ${DESKSET_LUA_VERSION} then local o, t = deskset and deskset.opts, deskset and deskset.task; if deskset and deskset.hotkey then deskset.hotkey:delete() end; deskset = dofile(${luaString(module)}); if t then deskset.task = t end; if o then deskset.start(o, true) end end`
   const code = `${load}\n${lua}`
   return new Promise((resolve, reject) => {
     const child = execFile(

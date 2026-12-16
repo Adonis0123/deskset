@@ -19,7 +19,7 @@ export async function writeFileAtomic(path: string, data: string | Uint8Array, m
   const existing = await lstatOrNull(path)
   if (existing?.isSymbolicLink())
     throw new Error(`refusing to write through a symlink: ${path}; replace the link with a plain file first`)
-  await mkdir(dirname(path), { recursive: true })
+  await mkdir(dirname(path), { recursive: true, mode: mode === 0o600 ? 0o700 : 0o755 })
   const tmp = join(dirname(path), `.${basename(path)}.deskset-${randomBytes(6).toString('hex')}.tmp`)
   const fh = await open(tmp, 'wx', mode)
   try {

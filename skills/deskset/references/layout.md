@@ -8,7 +8,7 @@
 |---|---|---|
 | `ok` | a window of the app is on that Desktop | nothing |
 | `open` | `apply` will open it there | run `deskset apply` |
-| `misplaced` | the app has a window on another Desktop (`foundOn`). With `movable: true` (the app has only that window) `apply` moves it there through the Dock; otherwise it stays | `movable`: run `deskset apply`. Otherwise drag the window there in Mission Control, or quit the app and run `apply` |
+| `misplaced` | the app has a window on another Desktop (`foundOn`). With `movable: true` (the app has only that window) `apply` can move it directly or through the Dock. Otherwise it stays | `movable`: run `deskset apply`. Otherwise drag the window there in Mission Control, or quit the app and run `apply` |
 | `needs-new-window` | the app has windows, but other Placements already count all of them, and `apply` cannot make an extra window of a plain app; `apply` leaves it and it is not a failure | go to that Desktop and open another window of the app by hand (for example ⌘N) |
 | `display-missing` | that Display is not connected | connect it, or ignore |
 | `desktop-missing` | the Display has fewer Desktops than the layout | run `deskset apply`; it adds them in Mission Control first |
@@ -21,11 +21,16 @@ Only one Apply runs at a time (CLI, Panel, hotkey and login item alike). A secon
 
 ## Rules Apply follows
 
+These rules describe the defaults. Check `deskset plugins --json` first. When `automation` is off,
+use only previews. With `desktop-sync` off the Desktop count stays unchanged, so missing Desktops
+must be added manually. `direct-move`, `window-fit`, `browser-profiles` and `notifications`
+independently control direct moves, filling new windows, profile lookup and the summary notification.
+
 - A Placement is satisfied by any window of the same app (bundle id) on that Desktop; several Placements of one app on one Desktop match by count.
 - Browsers (Chrome, Safari, Edge) and Placements with `url` always get a new window, so one browser can sit on several Desktops. Arc is treated as a plain app.
 - A newly opened window fills the screen only when its Desktop has a single Placement.
 - Before anything else Apply makes each Display's Desktop count match the layout: it adds missing Desktops and removes empty ones past the layout's from the end (never the one shown now, none while a full-screen app is on that Display). To keep an extra Desktop, run `snapshot`.
-- Apply moves a Misplaced Window only when its app has that one window and no Dock assignment of its own; it never closes apps.
+- Apply moves a Misplaced Window only when its app has that one window. The Dock fallback respects existing assignments. Apply never closes apps.
 - Apply returns every Display to the Desktop it started on and posts a notification.
 
 ## Editing the layout

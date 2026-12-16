@@ -203,5 +203,5 @@ export function formatLayout(layout: Layout): string {
 }
 
 export async function writeLayout(path: string, layout: Layout): Promise<void> {
-  await writeFileAtomic(path, formatLayout(layout))
+  await writeFileAtomic(path, formatLayout(layout), 0o600)
 }

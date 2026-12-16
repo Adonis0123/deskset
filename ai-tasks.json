@@ -20,8 +20,8 @@
           },
           "examples": [],
           "pointers": {
-            "en": "Run `deskset doctor --json` first and find the check by its id (`node src/cli/main.ts doctor --json` in this folder runs the same CLI from source). Show a change before making it: `deskset doctor --fix`, `deskset install` and `deskset snapshot` print it and exit 10 without `--yes`; `deskset apply --dry-run` shows what Apply would do. Accessibility permission for Hammerspoon can only be granted by me in System Settings. Afterwards run `deskset doctor --json` again and check that the item is ok.",
-            "zh": "先运行 `deskset doctor --json`，按 id 找到这项检查（在这个文件夹里 `node src/cli/main.ts doctor --json` 用源码跑同一个 CLI）。改之前先看改动：`deskset doctor --fix`、`deskset install`、`deskset snapshot` 不带 `--yes` 时只显示改动并以退出码 10 结束；`deskset apply --dry-run` 显示 Apply 会做什么。Hammerspoon 的辅助功能权限只能由我在系统设置里打开。改完再运行一次 `deskset doctor --json`，确认这一项变成 ok。"
+            "en": "Run `deskset doctor --json` first and find the check by its id (if the CLI is not on PATH, follow the deskset Skill to locate its entry point). Show a change before making it: `deskset doctor --fix`, `deskset install` and `deskset snapshot` print it and exit 10 without `--yes`; `deskset apply --dry-run` shows what Apply would do. Accessibility permission for Hammerspoon can only be granted by me in System Settings. Afterwards run `deskset doctor --json` again and check that the item is ok.",
+            "zh": "先运行 `deskset doctor --json`，按 id 找到这项检查。若找不到命令，按 deskset 技能定位入口。改之前先看改动：`deskset doctor --fix`、`deskset install`、`deskset snapshot` 不带 `--yes` 时只显示改动并以退出码 10 结束；`deskset apply --dry-run` 显示 Apply 会做什么。Hammerspoon 的辅助功能权限只能由我在系统设置里打开。改完再运行一次 `deskset doctor --json`，确认这一项变成 ok。"
           }
         }
       ]

@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { UserError } from '../core/errors.ts'
 import { writeFileAtomic } from '../core/fs-safe.ts'
 import { type Env, tildify } from '../core/paths.ts'
@@ -41,28 +41,57 @@ function recordedNode(text: string): string | undefined {
   return xml?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 }
 
+interface Bindings {
+  hotkey?: boolean
+  atLogin?: boolean
+}
+
 function targets(
   env: Env,
   node = process.execPath,
+  { hotkey = true, atLogin = true }: Bindings = {},
 ): { initLua: Target; launchAgent: Target; logDir: string } {
   const home = env.HOME || homedir()
   const cli = cliEntry()
   const logDir = join(home, 'Library', 'Logs', 'deskset')
   const mods = HOTKEY.mods.map((m) => luaString(m)).join(', ')
+  // The two GUI entry points do not inherit the calling shell's XDG directories.
+  // Never persist the whole environment or a one-off DESKSET_LAYOUT override.
+  const directories = ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME'].flatMap((key) => {
+    const value = env[key]
+    return value && isAbsolute(value) ? [{ key, value }] : []
+  })
   const initLua = [
     `-- ${MARKER}: written by \`deskset install\` and removed by \`deskset uninstall\`; edits are overwritten.`,
-    `-- It loads Hammerspoon's command line support (deskset talks to Hammerspoon through \`hs\`) and binds`,
-    '-- Ctrl+Opt+Cmd+D to `deskset apply`.',
+    ...(hotkey
+      ? [
+          `-- It loads Hammerspoon's command line support (deskset talks to Hammerspoon through \`hs\`) and binds`,
+          '-- Ctrl+Opt+Cmd+D to `deskset apply`.',
+        ]
+      : ['-- Load Hammerspoon IPC without binding a hotkey.']),
     'require("hs.ipc")',
     `deskset = dofile(${luaString(packageFile('hammerspoon', 'deskset.lua'))})`,
     'deskset.start({',
     `  node = ${luaString(node)},`,
     `  cli = ${luaString(cli)},`,
-    `  hotkey = { mods = { ${mods} }, key = ${luaString(HOTKEY.key)} },`,
+    ...(hotkey ? [`  hotkey = { mods = { ${mods} }, key = ${luaString(HOTKEY.key)} },`] : []),
+    ...(!atLogin ? ['  atLogin = false,'] : []),
+    ...(directories.length
+      ? ['  env = {', ...directories.map(({ key, value }) => `    ${key} = ${luaString(value)},`), '  },']
+      : []),
     '})',
     '',
   ].join('\n')
   const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const environment = directories.length
+    ? [
+        '  <key>EnvironmentVariables</key>',
+        '  <dict>',
+        ...directories.map(({ key, value }) => `    <key>${key}</key><string>${xml(value)}</string>`),
+        '  </dict>',
+        '',
+      ].join('\n')
+    : ''
   const launchAgent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- ${MARKER}: written by \`deskset install\` and removed by \`deskset uninstall\`; edits are overwritten. -->
@@ -77,7 +106,7 @@ function targets(
     <string>apply</string>
     <string>--at-login</string>
   </array>
-  <key>RunAtLoad</key>
+${environment}  <key>RunAtLoad</key>
   <true/>
   <key>StandardOutPath</key>
   <string>${xml(join(logDir, 'at-login.log'))}</string>
@@ -96,7 +125,7 @@ function targets(
 type Which = 'initLua' | 'launchAgent'
 
 /** Compares the file with what install would write, using the Node it records while that Node still exists. */
-async function stateOf(env: Env, which: Which, node?: string): Promise<InstallState> {
+async function stateOf(env: Env, which: Which, node?: string, bindings?: Bindings): Promise<InstallState> {
   const path = targets(env)[which].path
   let text: string
   try {
@@ -106,15 +135,17 @@ async function stateOf(env: Env, which: Which, node?: string): Promise<InstallSt
   }
   if (!text.includes(MARKER)) return 'unmarked'
   const recorded = recordedNode(text)
-  const expected = targets(env, node ?? (recorded && existsSync(recorded) ? recorded : process.execPath))[
-    which
-  ]
+  const expected = targets(
+    env,
+    node ?? (recorded && existsSync(recorded) ? recorded : process.execPath),
+    bindings,
+  )[which]
   return text === expected.content ? 'installed' : 'outdated'
 }
 
-export function createInstallProbe(env: Env): InstallProbe {
+export function createInstallProbe(env: Env, bindings?: Bindings): InstallProbe {
   return {
-    initLua: () => stateOf(env, 'initLua'),
+    initLua: () => stateOf(env, 'initLua', undefined, bindings),
     launchAgent: () => stateOf(env, 'launchAgent'),
   }
 }
@@ -126,7 +157,7 @@ function refuse(path: string, home: string, verb: string): UserError {
   )
 }
 
-export interface InstallOptions {
+export interface InstallOptions extends Bindings {
   yes: boolean
   env: Env
   /** Reloads Hammerspoon's config; rejects when it could not. Tests pass a fake. */
@@ -153,11 +184,12 @@ async function reloadHammerspoon(env: Env, reload?: () => Promise<unknown>): Pro
 
 export async function install(opts: InstallOptions): Promise<InstallResult> {
   const home = opts.env.HOME || homedir()
-  const t = targets(opts.env)
+  const t = targets(opts.env, process.execPath, opts)
   const changes: InstallChange[] = []
-  for (const which of ['initLua', 'launchAgent'] as const) {
+  const selected: Which[] = opts.atLogin === false ? ['initLua'] : ['initLua', 'launchAgent']
+  for (const which of selected) {
     const target = t[which]
-    const state = await stateOf(opts.env, which, process.execPath)
+    const state = await stateOf(opts.env, which, process.execPath, opts)
     if (state === 'unmarked') throw refuse(target.path, home, 'replace')
     changes.push({
       path: tildify(target.path, home),
@@ -166,10 +198,11 @@ export async function install(opts: InstallOptions): Promise<InstallResult> {
   }
   const todo = changes.some((c) => c.action !== 'unchanged')
   if (!opts.yes || !todo) return { applied: false, changes }
-  await mkdir(t.logDir, { recursive: true })
-  for (const target of [t.initLua, t.launchAgent]) {
-    await mkdir(join(target.path, '..'), { recursive: true })
-    await writeFileAtomic(target.path, target.content)
+  if (opts.atLogin !== false) await mkdir(t.logDir, { recursive: true, mode: 0o700 })
+  for (const which of selected) {
+    const target = t[which]
+    await mkdir(join(target.path, '..'), { recursive: true, mode: 0o700 })
+    await writeFileAtomic(target.path, target.content, 0o600)
   }
   // Load the new init.lua now so the hotkey works without restarting Hammerspoon. The LaunchAgent is not loaded:
   // that would run Apply right away; launchd picks it up at the next login.

@@ -2,6 +2,16 @@
 
 `deskset doctor --json` returns `findings[]` with `level` (`ok`, `warn`, `fail`), `id`, `message`, `fix` and `fixable`.
 
+Check `deskset plugins --json` before proposing any changes. Doctor omits disabled integrations.
+Do not enable a plugin just to make a check appear. With automation off, the layout remains
+available for inspection, snapshots and dry runs. The installation description below assumes defaults.
+
+An old hotkey needs a Hammerspoon reload to pick up plugin checks. With `hotkey` disabled,
+install loads IPC without binding the shortcut. With `at-login` disabled, install leaves any
+existing login file and Hammerspoon's auto-launch preference unchanged. A login invocation using this config cannot restore windows.
+Use `install` to preview changes to bindings and absolute XDG directories. A one-off
+`DESKSET_LAYOUT` override is never recorded by install.
+
 | id | When it is not ok | Fix |
 |---|---|---|
 | `hammerspoon` | Hammerspoon missing, not running, `hs` cannot connect, or no Accessibility permission | install from hammerspoon.org; open it; `deskset install`; the user grants Accessibility in System Settings > Privacy & Security (you cannot) |

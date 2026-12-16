@@ -26,25 +26,30 @@ Usage:
                                       Desktops, the Mission Control setting and the install
   deskset install [--yes]             add the hotkey (Ctrl+Opt+Cmd+D) and the login item
   deskset uninstall                   remove them
+  deskset plugins [list]               list built-in plugins and effective settings
+  deskset plugins enable|disable <id>...
+                                      change preferences only for this user
   deskset ui [--port <n>]             run the panel on its own
 
 Options:
   --json        machine-readable output (status, apply, snapshot, forget, doctor,
-                install, uninstall)
+                install, uninstall, plugins)
   -h, --help    show this help
   -v, --version show the version
 
 Layout file: $DESKSET_LAYOUT, else $XDG_CONFIG_HOME/deskset/layout.json, else ~/.config/deskset/layout.json.
+Plugins: $XDG_CONFIG_HOME/deskset/config.json, else ~/.config/deskset/config.json.
 Exit codes: 0 done, 1 failed, 2 usage error, 10 a change was shown and waits for --yes.`
 
 const COMMANDS: Record<string, { flags: string[]; valued?: string[]; optional?: string[] }> = {
   status: { flags: ['json'] },
-  apply: { flags: ['dry-run', 'at-login', 'json'] },
+  apply: { flags: ['dry-run', 'at-login', 'hotkey', 'json'] },
   snapshot: { flags: ['yes', 'json'], valued: ['display'], optional: ['display'] },
   forget: { flags: ['yes', 'json'], valued: ['display'] },
   doctor: { flags: ['fix', 'yes', 'json'] },
   install: { flags: ['yes', 'json'] },
   uninstall: { flags: ['json'] },
+  plugins: { flags: ['json'] },
   ui: { flags: [], valued: ['port'] },
 }
 
@@ -117,6 +122,8 @@ export async function main(argv: readonly string[], opts: MainOptions = {}): Pro
         return await cmds.cmdInstall(parsed, ctx)
       case 'uninstall':
         return await cmds.cmdUninstall(parsed, ctx)
+      case 'plugins':
+        return await cmds.cmdPlugins(parsed, ctx)
       case 'ui':
         return await cmds.cmdUi(parsed, ctx)
     }

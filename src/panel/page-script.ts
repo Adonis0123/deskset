@@ -2,11 +2,11 @@
 // starts as a copy): plain browser JavaScript in a string (no template literals inside, so String.raw keeps it
 // verbatim); the pure helpers from page-logic.ts are prepended so the tested code is the code that runs.
 import {
-  appHue,
   arrangementMap,
   askFacts,
   autoRefresh,
   canAskAi,
+  deskLabels,
   desktopCount,
   diffKind,
   displayRows,
@@ -22,14 +22,15 @@ import {
   summaryParts,
   tally,
   tileRects,
+  windowLocations,
 } from './page-logic.ts'
 
 export const LOGIC_FUNCTIONS = [
-  appHue,
   arrangementMap,
   askFacts,
   autoRefresh,
   canAskAi,
+  deskLabels,
   desktopCount,
   diffKind,
   displayRows,
@@ -45,6 +46,7 @@ export const LOGIC_FUNCTIONS = [
   summaryParts,
   tally,
   tileRects,
+  windowLocations,
 ]
 
 const LOGIC = LOGIC_FUNCTIONS.map((fn) => fn.toString()).join('\n')
@@ -113,16 +115,6 @@ const MAIN = String.raw`
     el.replaceChildren()
     add(el, kids)
   }
-  function dots(parts) {
-    const out = []
-    for (const p of parts) {
-      if (p === null || p === undefined || p === false || p === '') continue
-      if (out.length) out.push(h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'))
-      out.push(p)
-    }
-    return out
-  }
-
   const ICONS = {
     play: 'M7 5l12 7-12 7z',
     camera: 'M4 8h3l2-3h6l2 3h3v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
@@ -130,6 +122,8 @@ const MAIN = String.raw`
     sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
     moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
     monitor: 'M3 5h18v11H3zM8 20h8M12 16v4',
+    arrow: 'M4 12h16m-6-6 6 6-6 6',
+    down: 'M6 9l6 6 6-6',
     x: 'M6 6l12 12M18 6L6 18',
   }
   function icon(name) {
@@ -234,6 +228,8 @@ const MAIN = String.raw`
         if (attempt === 0) { await refreshToken(); continue }
         throw failure(t('err.expired'))
       }
+      if (data?.code === 'config-invalid') throw failure(t('err.configInvalid'), data.code)
+      if (data?.code === 'plugin-disabled' && res.status === 403) throw failure(t('err.panelDisabled'), data.code)
       const msg = (data && data.error) || 'request failed (' + res.status + ')'
       // 4xx messages, and 5xx ones with a code (503 busy), are written for people (what is wrong, what to do); other
       // 5xx ones are internal, so they get a lead-in.
@@ -458,6 +454,7 @@ const MAIN = String.raw`
     if (S.loadError && S.state) out.push(note('danger', noteRow([h('b', null, t('banner.loadFailed') + ' '), S.loadError.message],
       h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm', type: 'button', 'data-focus': 'retry-banner', onclick: () => load() }, t('btn.retry'))), { role: 'alert' }))
     if (BOOT.readOnly) out.push(h('div', { class: 'quiet-line muted small' }, t('banner.readOnly')))
+    else if (S.state?.capabilities?.apply === false) out.push(note('warning', t('banner.automationOff'), { role: 'status' }))
     if (S.busy === 'apply') out.push(note('busy', t('busy.apply'), { role: 'status' }))
     else if (S.applied) {
       const bad = needsAttention(S.applied.result)
@@ -473,25 +470,37 @@ const MAIN = String.raw`
     if (box.hidden) return
     const busy = Boolean(S.busy)
     const view = mainView(S.state, S.loadError, S.loading)
+    const inlineSnapshot = view === 'empty' || view === 'invalid' || (view === 'plan' && !S.state.plan.displays.length)
+    box.hidden = inlineSnapshot && !S.state.fixable
     const applying = S.busy === 'apply'
     setKids(box, [
-      h('button', { id: 'act-apply', class: 'ui-btn ui-btn-default ui-btn-lg', type: 'button', 'data-focus': 'apply', title: t('act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, 'aria-label': applying ? t('act.applying') : null, onclick: runApply },
+      inlineSnapshot || S.state.capabilities?.apply === false ? null : h('button', { id: 'act-apply', class: 'ui-btn ui-btn-default ui-btn-lg', type: 'button', 'data-focus': 'apply', title: t(S.state.capabilities?.syncDesktops === false ? 'act.applyExisting' : 'act.applyHint'), disabled: busy || view !== 'plan', 'aria-busy': applying ? 'true' : null, 'aria-label': applying ? t('act.applying') : null, onclick: runApply },
         icon('play'), t('act.apply'), applying ? busySpinner() : null),
-      h('button', { id: 'act-snapshot', class: 'ui-btn ui-btn-outline ui-btn-lg', type: 'button', 'data-focus': 'snapshot', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
+      inlineSnapshot ? null : h('button', { id: 'act-snapshot', class: 'ui-btn ui-btn-outline ui-btn-lg', type: 'button', 'data-focus': 'snapshot', title: t('act.snapshotHint'), disabled: busy, onclick: openSnapshot }, icon('camera'), t('act.snapshot')),
       S.state.fixable ? h('button', { id: 'act-fix', class: 'ui-btn ui-btn-outline ui-btn-lg', type: 'button', 'data-focus': 'fix', title: t('act.fixHint'), disabled: busy, onclick: openFix }, icon('wrench'), t('act.fix')) : null,
     ])
   }
+  function summaryItem(part) {
+    const level = ({
+      'sum.failed': 'fail', 'sum.timeout': 'fail', 'sum.open': 'accent',
+      'sum.ok': 'ok', 'sum.opened': 'ok', 'sum.moved': 'ok', 'sum.allOk': 'ok',
+    })[part.key] || 'warn'
+    return h('span', { class: 'legend-item lvl-' + level }, badge(level), tm(part))
+  }
   function renderMeta() {
-    if (!S.state) { setKids($('meta'), null); return }
+    const path = S.state?.layoutPath
+    setKids($('layout-path'), path ? [t('act.layout') + ' ', h('code', null, path)] : null)
+    if (!S.state) {
+      const loading = S.loading && !S.loadError
+      $('actions').hidden = BOOT.readOnly || !loading
+      setKids($('actions'), loading && !BOOT.readOnly ? h('span', { class: 'ui-skeleton ui-skeleton-rect sk-actions', 'aria-hidden': 'true' }) : null)
+      setKids($('meta'), loading ? h('span', { class: 'ui-skeleton ui-skeleton-line sk-summary', 'aria-hidden': 'true' }) : null)
+      return
+    }
     const displays = shownDisplays()
     const missing = (displays || []).reduce((n, d) => n + (d.connected ? Math.max(0, d.desktops.length - d.desktopsFound) : 0), 0)
     const parts = displays ? summaryParts(tally(displays), missing) : []
-    const bad = parts.some((p) => p.key === 'sum.failed' || p.key === 'sum.timeout')
-    const warn = parts.some((p) => p.key !== 'sum.ok' && p.key !== 'sum.opened' && p.key !== 'sum.moved' && p.key !== 'sum.allOk')
-    setKids($('meta'), dots([
-      h('span', null, t('act.layout') + ' ', h('code', null, S.state.layoutPath)),
-      parts.length ? h('span', { class: 'summary-line ' + (bad ? 'lvl-fail' : warn ? 'lvl-warn' : 'lvl-ok') }, parts.map(tm).join(lang === 'zh' ? '，' : ', ')) : null,
-    ]))
+    setKids($('meta'), parts.map(summaryItem))
   }
 
   // ---------- checks ----------
@@ -499,27 +508,63 @@ const MAIN = String.raw`
   // that hands them to the Portal's AI Task (ADR-0004). A page on its own is its own parent.
   const FRAMED = window.parent !== window
   function askButton(f) {
-    if (!canAskAi(BOOT.ask, FRAMED, f)) return null
+    if (S.state?.capabilities?.portalAi === false || !canAskAi(BOOT.ask, FRAMED, f)) return null
     const labels = { code: t('ask.code'), level: t('ask.level'), message: t('ask.message'), fix: t('ask.fix') }
-    return h('div', { class: 'finding-ask' },
-      h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm ask-btn', type: 'button', 'data-focus': 'ask-' + f.id, onclick: () => postAsk(BOOT.ask, askFacts(f, labels), window) }, t('doc.askAi')))
+    const button = h('button', { class: 'ui-btn ui-btn-outline ui-btn-sm ask-btn', type: 'button', 'data-focus': 'ask-' + f.id, onclick: submit }, h('span', null, t('doc.askAi')))
+    // The settings or the Finding may have changed since the last automatic refresh.
+    async function submit() {
+      if (button.disabled) return
+      button.disabled = true
+      const spin = busySpinner()
+      button.append(spin)
+      button.setAttribute('aria-label', t('top.refreshing'))
+      button.setAttribute('aria-busy', 'true')
+      try {
+        const state = await api('/api/state')
+        const item = state?.doctor?.findings?.find((x) => x.id === f.id)
+        if (!item || !S.state || state.capabilities?.portalAi === false || S.state.capabilities?.portalAi === false ||
+          !canAskAi(BOOT.ask, FRAMED, item) || item.level !== f.level || item.message !== f.message || item.fix !== f.fix) {
+          toast(t('err.askChanged'), { kind: 'warn' })
+          return load()
+        }
+        postAsk(BOOT.ask, askFacts(f, labels), window)
+      } catch (error) {
+        toast(error.message, { kind: 'fail' })
+        return load()
+      } finally {
+        button.disabled = false
+        spin.remove()
+        button.removeAttribute('aria-label')
+        button.removeAttribute('aria-busy')
+      }
+    }
+    return h('div', { class: 'finding-ask' }, button)
   }
   function findingRow(f) {
     const lvl = f.level === 'fail' ? 'fail' : f.level === 'warn' ? 'warn' : 'ok'
+    const missing = f.id === 'layout' && f.level === 'warn' && S.state.layout === 'missing'
+    const message = missing ? t('doc.noLayout', { path: S.state.layoutPath }) : f.message
+    const fix = missing ? t('view.emptyCli') : f.fix
     return h('li', { class: 'finding lvl-' + lvl },
       h('span', { class: 'ui-status ui-status-' + ({ fail: 'danger', warn: 'warning', ok: 'success' }[lvl] || 'info'), 'aria-hidden': 'true' }, h('span', { class: 'ui-status-dot' })),
       h('div', { class: 'finding-body' },
-        h('div', null, h('span', { class: 'sr-only' }, t('lvl.' + lvl) + ': '), f.message),
-        f.fix && f.level !== 'ok' ? h('div', { class: 'finding-fix' }, h('b', null, t('doc.fixLabel') + ' '), f.fix) : null,
+        h('div', null, h('span', { class: 'sr-only' }, t('lvl.' + lvl) + ': '), message),
+        fix && f.level !== 'ok' ? h('div', { class: 'finding-fix' }, h('b', null, t('doc.fixLabel') + ' '), fix) : null,
         h('div', { class: 'finding-id' }, f.id),
         askButton(f)))
   }
   function renderChecks() {
     const status = $('checks-status')
+    const checks = $('checks')
+    checks.hidden = !S.state
     if (!S.state) {
       if (S.loadError) { setKids($('findings'), null); setKids(status, null) }
       return
     }
+    // Keep keyboard navigation in visual order when a problem needs attention above the layout.
+    const problem = S.state.doctorError || S.state.doctor.findings.some((f) => f.level !== 'ok')
+    const slot = $(problem ? 'issues' : 'diagnostics')
+    if (checks.parentElement !== slot) slot.append(checks)
     if (S.state.doctorError) {
       setKids(status, null)
       setKids($('findings'), note('danger', t('doc.failed', { msg: S.state.doctorError }), { role: 'alert' }))
@@ -532,29 +577,23 @@ const MAIN = String.raw`
     const warns = issues.length - fails
     setKids(status, issues.length
       ? [fails ? h('span', { class: 'ui-badge ui-badge-danger' }, tn('doc.fail', fails)) : null, warns ? h('span', { class: 'ui-badge ui-badge-warning' }, tn('doc.warn', warns)) : null]
-      : h('span', { class: 'ui-badge ui-badge-success' }, t('doc.allOk')))
+      : h('span', { class: 'legend-item lvl-ok', title: t('doc.allOk') }, badge('ok'), h('span', { class: 'sr-only' }, t('doc.allOk'))))
     const shown = S.showPassed ? issues.concat(passed) : issues
+    const toggle = S.showPassed ? t('doc.hidePassed') : tn('doc.showPassed', passed.length)
     setKids($('findings'), [
+      passed.length ? h('button', { class: 'ui-btn ui-btn-ghost', type: 'button', 'data-focus': 'show-passed', title: toggle, 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; keepFocus(renderChecks) } },
+        t('doc.passed', { n: passed.length }), icon('down')) : null,
       shown.length ? h('ul', { class: 'findings' }, shown.map(findingRow)) : null,
-      passed.length ? h('div', { class: issues.length || S.showPassed ? 'more-findings' : null },
-        h('button', { class: 'ui-btn ui-btn-link', type: 'button', 'data-focus': 'show-passed', 'aria-expanded': S.showPassed ? 'true' : 'false', onclick: () => { S.showPassed = !S.showPassed; keepFocus(renderChecks) } },
-          S.showPassed ? t('doc.hidePassed') : tn('doc.showPassed', passed.length))) : null,
     ])
   }
 
   // ---------- desk ----------
   // Drawn like Mission Control: each Display is a row of Desktop thumbnails, each Placement a window on its
   // Desktop with the app's icon. Window places come from tileRects() and are a sketch, not real frames.
-  // One blue-teal wallpaper for every Desktop, shifted slightly per Desktop so neighbours still differ.
-  const WALLPAPER_HUES = [192, 204, 184, 212, 196, 188, 208]
   const noIcon = new Set()
   function appTile(app, name, cls) {
-    const glyph = () => {
-      const g = h('span', { class: cls + ' glyph', 'aria-hidden': 'true' }, (name || app).trim().charAt(0).toUpperCase() || '?')
-      g.style.setProperty('--hue', String(appHue(app)))
-      return g
-    }
-    if (noIcon.has(app)) return glyph()
+    const glyph = () => h('span', { class: cls + ' glyph', 'aria-hidden': 'true' }, (name || app).trim().charAt(0).toUpperCase() || '?')
+    if (S.state?.capabilities?.appIcons === false || noIcon.has(app)) return glyph()
     // ?v=2: icons answered before ETags were cached by browsers for a day; a new URL skips those copies.
     const img = h('img', { class: cls, alt: '', src: BOOT.basePath + '/api/icon/' + encodeURIComponent(app) + '.png?v=2', draggable: 'false' })
     img.addEventListener('error', () => { noIcon.add(app); img.replaceWith(glyph()) }, { once: true })
@@ -580,45 +619,124 @@ const MAIN = String.raw`
     svg.append(path)
     return h('span', { class: 'win-badge' }, svg)
   }
-  function windowTile(r, rect, display) {
+  // Each render links the actual Plan objects. App names and display labels need not be unique.
+  function showTarget(link) {
+    link.target.focus({ preventScroll: true })
+    const space = link.target.closest('.space')
+    const rect = space.getBoundingClientRect()
+    const far = rect.top > innerHeight || rect.bottom < 0
+    const target = rect.height > innerHeight ? link.target : space
+    target.scrollIntoView({ block: 'nearest', behavior: reducedMotion() || far ? 'instant' : 'smooth' })
+  }
+  function linkLocation(link, el) {
+    if (!link) return el
+    link.nodes.push(el)
+    const update = (event) => link.highlight(link, event.type)
+    for (const event of ['pointerenter', 'pointerleave', 'focus', 'blur']) el.addEventListener(event, update)
+    return el
+  }
+  function locationList(displays, links) {
+    const rows = windowLocations(displays)
+    if (!rows.length) return null
+    const label = (loc) => t('desk.location', { display: loc.displayName || loc.display, desktop: loc.desktop })
+    const heading = t('desk.locations')
+    // Hover temporarily takes over from keyboard focus. Never light up two different routes.
+    let active, focused, hovered
+    function highlight(link, event) {
+      if (event === 'focus') { focused = link; hovered = null }
+      if (event === 'blur') focused = null
+      if (event === 'pointerenter') hovered = link
+      if (event === 'pointerleave' && hovered === link) hovered = null
+      const next = hovered || focused
+      if (active === next) return
+      if (active) for (const node of active.nodes) node.classList.remove('is-linked')
+      if (next) for (const node of next.nodes) node.classList.add('is-linked')
+      active = next
+    }
+    return h('section', { class: 'locations', 'aria-label': heading },
+      h('h3', null, heading),
+      h('ul', null, rows.map(({ item, from, to, other, slot }) => {
+        const key = JSON.stringify([to.display, to.desktop, item.placement.app, item.windowId ?? 'slot-' + slot])
+        const link = { nodes: [], target: null, to: label(to), key, highlight }
+        links.set(item, link)
+        if (other) links.set(other, link)
+        const button = h('button', {
+          type: 'button', class: 'location-row', title: t('desk.showTarget') + ' · ' + placementName(item.placement),
+          'data-focus': 'loc-' + key,
+          onclick: () => showTarget(link),
+        },
+        h('span', { class: 'location-app' }, appTile(item.placement.app, placementName(item.placement), 'location-icon'), h('b', null, placementName(item.placement))),
+        h('span', { class: 'location-pair' }, h('span', null, label(from)),
+          h('span', { class: 'direction', 'aria-hidden': 'true' }, icon('arrow')),
+          h('span', null, h('span', { class: 'sr-only' }, t('desk.to') + ' '), link.to)),
+        item.movable && (BOOT.readOnly || S.state.capabilities?.apply !== false)
+          ? null : h('span', { class: 'manual' }, t('desk.manual')),
+        h('span', { class: 'sr-only' }, t('desk.showTarget')))
+        return h('li', null, linkLocation(link, button))
+      })))
+  }
+  function windowTip(key) {
+    if (key === 'stTip.desktopMissing' && S.state.capabilities?.syncDesktops === false) return t('stTip.desktopManual')
+    if (key === 'stTip.desktopMissing' || key === 'stTip.misplacedMovable' || key === 'stTip.open') {
+      if (BOOT.readOnly) return t('banner.readOnly')
+      if (S.state.capabilities?.apply === false) return t('banner.automationOff')
+    }
+    return key ? t(key) : ''
+  }
+  function windowTile(r, rect, display, link) {
     const chip = statusChip(r, display)
     const detail = placementDetail(r.placement)
     const name = placementName(r.placement)
     // The server's error already says what to do; the generic tip is only for statuses without one.
-    const tip = [name + ' · ' + tm(chip), r.error || (chip.tip ? t(chip.tip) : '')].filter(Boolean).join('\n')
-    const showState = chip.level !== 'ok' && !r.foundOn
-    const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'data-app': r.placement.app },
-      h('span', { class: 'win-bar', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+    const tip = [name + ' · ' + tm(chip), r.error || windowTip(chip.tip)].filter(Boolean).join('\n')
+    const showState = chip.level !== 'ok' && r.status !== 'misplaced'
+    const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'aria-label': tip, 'data-app': r.placement.app },
       h('span', { class: 'win-body' },
         appTile(r.placement.app, name, 'win-icon'),
         h('span', { class: 'win-name' }, name),
         detail ? h('span', { class: 'win-detail' }, detail) : null,
         showState ? h('span', { class: 'win-state', 'aria-hidden': 'true' }, tm(chip)) : null),
-      badge(chip.level),
-      h('span', { class: 'sr-only' }, ' · ' + tm(chip)))
+      badge(chip.level))
     el.style.left = rect.x + '%'
     el.style.top = rect.y + '%'
     el.style.width = rect.w + '%'
     el.style.height = rect.h + '%'
-    return el
+    if (link) {
+      link.target = el
+      el.tabIndex = -1
+      el.dataset.focus = 'target-' + link.key
+    }
+    return linkLocation(link, el)
   }
   // Apps open on the Desktop that its Placements do not name, like a small Dock at the bottom.
-  function dock(others) {
+  function dock(others, links) {
     const MAX = 6
     const names = others.map((o) => o.name).join(', ')
+    const visible = others.length > MAX
+      ? others.filter((o) => links.has(o)).concat(others.filter((o) => !links.has(o))).slice(0, MAX) : others
     return h('div', { class: 'dock', title: t('desk.othersTip', { apps: names }) },
       h('span', { class: 'sr-only' }, t('desk.othersTip', { apps: names })),
-      others.slice(0, MAX).map((o) => appTile(o.app, o.name, 'dock-icon')),
+      visible.map((o) => {
+        const link = links.get(o)
+        const icon = appTile(o.app, o.name, 'dock-icon')
+        if (!link) return icon
+        const text = o.name + ' → ' + link.to
+        return linkLocation(link, h('button', {
+          type: 'button', class: 'dock-location', title: text, 'data-focus': 'dock-' + link.key,
+          'aria-label': text + ' · ' + t('desk.showTarget'), onclick: () => showTarget(link),
+        }, icon, h('span', null, o.name + ' →')))
+      }),
       others.length > MAX ? h('span', { class: 'dock-more', 'aria-hidden': 'true' }, '+' + (others.length - MAX)) : null)
   }
-  // Locations must remain legible even when a window tile is too small for text.
   function spaceNotes(placements, display) {
     const locations = new Map()
     const notes = []
     for (const p of placements) {
       const name = placementName(p.placement)
       const chip = statusChip(p, display)
-      if (p.foundOn && (p.status === 'misplaced' || p.status === 'desktop-missing')) {
+      if (p.status === 'misplaced')
+        notes.push(h('li', { class: p.foundOn ? 'origin' : null }, h('b', null, name), ' ', tm(chip)))
+      if (p.foundOn && p.status === 'desktop-missing') {
         const where = tm(chip)
         if (!locations.has(where)) locations.set(where, [])
         locations.get(where).push(name)
@@ -629,7 +747,7 @@ const MAIN = String.raw`
       notes.push(h('li', null, h('b', null, apps.join(lang === 'zh' ? '、' : ', ')), ' · ', where))
     return notes.length ? h('ul', { class: 'space-notes' }, notes) : null
   }
-  function desktopThumb(d, desk) {
+  function desktopThumb(d, desk, links) {
     const missing = d.connected && desk.spaceId === undefined
     const current = d.connected && d.currentDesktop === desk.index
     const others = desk.others || []
@@ -637,41 +755,50 @@ const MAIN = String.raw`
     const screen = h('div', { class: 'thumb' + (missing ? ' thumb-missing' : '') },
       h('span', { class: 'menubar', 'aria-hidden': 'true' }),
       desk.placements.length
-        ? h('ul', { class: 'wins' }, desk.placements.map((r, i) => windowTile(r, rects[i], d.uuid)))
+        ? h('ul', { class: 'wins' }, desk.placements.map((r, i) => windowTile(r, rects[i], d.uuid, links.get(r))))
         : h('span', { class: 'thumb-empty' }, t('desk.empty')),
-      others.length ? dock(others) : null)
-    screen.style.setProperty('--hue', String(WALLPAPER_HUES[(desk.index - 1) % WALLPAPER_HUES.length]))
-    if (d.frame) screen.style.aspectRatio = d.frame.width + ' / ' + d.frame.height
+      others.length ? dock(others, links) : null)
     const n = desk.placements.length
-    return h('section', { class: 'space' + (current ? ' is-current' : ''), 'aria-label': t('desk.desktop', { n: desk.index }) },
+    const wide = d.frame && d.frame.width > 2.2 * d.frame.height
+    const compactNames = desk.placements.filter((p) => p.status !== 'misplaced' && !p.error).map((p) => {
+      const name = placementName(p.placement)
+      const chip = statusChip(p, d.uuid)
+      return chip.level === 'ok' || missing || !d.connected ? name : name + ' · ' + tm(chip)
+    })
+    return h('section', { class: 'space' + (current ? ' is-current' : '') + (wide || n > 3 || others.length > 3 ? ' space-dense' : ''), 'aria-label': t('desk.desktop', { n: desk.index }) },
       screen,
-      h('div', { class: 'space-cap' },
-        h('b', null, t('desk.desktop', { n: desk.index })),
-        missing ? h('span', { class: 'ui-badge ui-badge-warning ui-badge-sm', title: t('stTip.desktopMissing') }, t('desk.desktopAbsent')) : null,
-        current ? h('span', { class: 'ui-badge ui-badge-accent ui-badge-sm' }, t('desk.current')) : null,
-        n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null),
-      spaceNotes(desk.placements, d.uuid))
+      h('div', { class: 'space-info' },
+        h('div', { class: 'space-cap' },
+          h('b', null, t('desk.desktop', { n: desk.index })),
+          missing ? h('span', { class: 'ui-badge ui-badge-warning ui-badge-sm', title: windowTip('stTip.desktopMissing') }, t('desk.desktopAbsent')) : null,
+          current ? h('span', { class: 'ui-badge ui-badge-accent ui-badge-sm' }, t('desk.current')) : null,
+          n ? h('span', { class: 'faint' }, tn('desk.apps', n)) : null),
+        compactNames.length ? h('span', { class: 'space-apps', 'aria-hidden': 'true' }, compactNames.join(lang === 'zh' ? '、' : ', ')) : null,
+        spaceNotes(desk.placements, d.uuid)))
   }
-  function displayCard(d) {
+  function displayCard(d, links) {
     const count = desktopCount(d)
     const builtIn = d.builtIn === undefined ? /built-?in/i.test(d.name) : d.builtIn
-    return h('article', { class: 'card display' + (d.connected ? '' : ' card-off') + (builtIn ? ' is-builtin' : ''), 'data-uuid': d.uuid },
+    const card = h('article', { class: 'card display' + (d.connected ? '' : ' card-off') + (builtIn ? ' is-builtin' : ''), 'data-uuid': d.uuid },
       h('div', { class: 'card-head' },
         deviceIcon(builtIn),
-        h('h3', { title: d.uuid }, d.name),
-        h('span', { class: 'ui-badge' + (d.connected ? ' ui-badge-success' : '') }, h('span', { class: 'ui-badge-dot' }), d.connected ? t('desk.connected') : t('desk.notConnected')),
+        h('h3', { title: d.name + ' · ' + d.uuid, tabindex: '-1', 'data-focus': 'display-' + d.uuid }, d.name),
+        h('span', { class: 'ui-status' + (d.connected ? ' ui-status-success' : ''), title: d.connected ? t('desk.connected') : null },
+          h('span', { class: 'ui-status-dot' }), d.connected ? h('span', { class: 'sr-only' }, t('desk.connected')) : t('desk.notConnected')),
         h('span', { class: 'count' + (count.key === 'desk.countMissing' ? ' lvl-warn' : '') }, tm(count))),
       d.desktopsError ? note('warning', d.desktopsError, { role: 'status' }) : null,
-      h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk))),
+      h('div', { class: 'spaces' }, d.desktops.map((desk) => desktopThumb(d, desk, links))),
       d.connected || BOOT.readOnly ? null : h('div', { class: 'card-foot' },
         h('button', { class: 'ui-btn ui-btn-ghost ui-btn-sm', type: 'button', 'data-focus': 'forget-' + d.uuid, disabled: Boolean(S.busy), title: t('desk.forgetHint'),
           onclick: () => openSnapshot({ kind: 'forget', uuid: d.uuid, name: d.name }) }, t('desk.forget'))))
+    if (d.desktops.length > 1) card.style.setProperty('--desktops', String(Math.min(4, d.desktops.length)))
+    if (d.frame) card.style.setProperty('--screen-ratio', String(d.frame.width / d.frame.height))
+    return card
   }
   // New Displays: connected but not in the Layout. Apply leaves them alone until the person adds them (ADR-0005).
-  function newDisplayNotes() {
-    const fresh = (S.state && S.state.plan && S.state.plan.newDisplays) || []
+  function newDisplayNotes(fresh) {
     return fresh.map((d) => note('note', noteRow(t('desk.newDisplay', { name: d.name, n: d.desktopsFound }),
-      BOOT.readOnly ? null : h('button', { class: 'ui-btn ui-btn-default ui-btn-sm', type: 'button', 'data-focus': 'add-' + d.uuid, disabled: Boolean(S.busy),
+      BOOT.readOnly ? null : h('button', { class: 'ui-btn ui-btn-default ui-btn-sm', type: 'button', 'data-focus': 'display-' + d.uuid, 'aria-label': t('desk.addDisplay') + ' · ' + d.name, disabled: Boolean(S.busy),
         onclick: () => openSnapshot({ kind: 'add', uuid: d.uuid, name: d.name }) }, t('desk.addDisplay'))), { class: 'new-display', role: 'status', 'data-uuid': d.uuid }))
   }
   // The Displays as System Settings > Displays arranges them; a click scrolls to that Display's row.
@@ -679,14 +806,19 @@ const MAIN = String.raw`
     const placed = displays.filter((d) => d.connected && d.frame)
     if (placed.length < 2) return null
     const map = arrangementMap(placed.map((d) => d.frame))
-    const maxH = 150
-    const maxW = 320
+    const maxH = 112
+    const maxW = 228
     const width = Math.min(maxW, maxH * map.ratio)
     const box = h('div', { class: 'arr-box' }, placed.map((d, i) => {
       const r = map.rects[i]
       const main = d.frame.x === 0 && d.frame.y === 0
       const el = h('button', { class: 'arr-screen' + (main ? ' is-main' : ''), type: 'button', 'data-focus': 'arr-' + d.uuid, title: d.name + (d.currentDesktop ? ' · ' + t('desk.desktop', { n: d.currentDesktop }) : ''),
-        onclick: () => { const card = document.querySelector('[data-uuid="' + CSS.escape(d.uuid) + '"]'); if (card) card.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' }) } },
+        onclick: () => {
+          const card = document.querySelector('[data-uuid="' + CSS.escape(d.uuid) + '"]')
+          if (!card) return
+          card.querySelector('h3')?.focus({ preventScroll: true })
+          card.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' })
+        } },
         main ? h('span', { class: 'arr-menubar', 'aria-hidden': 'true' }) : null,
         h('span', { class: 'arr-name' }, d.name),
         d.currentDesktop ? h('span', { class: 'arr-desk' }, t('desk.desktop', { n: d.currentDesktop })) : null)
@@ -697,9 +829,9 @@ const MAIN = String.raw`
       return el
     }))
     box.style.width = Math.round(width) + 'px'
-    box.style.height = Math.round(width / map.ratio) + 'px'
+    box.style.aspectRatio = String(map.ratio)
     return h('figure', { class: 'arr', title: t('desk.arrangementTip') },
-      h('figcaption', { class: 'small muted' }, t('desk.arrangement')), box)
+      h('figcaption', null, t('desk.arrangement')), box)
   }
   function legend() {
     const item = (level, key) => h('span', { class: 'legend-item lvl-' + level }, badge(level), t(key))
@@ -722,7 +854,7 @@ const MAIN = String.raw`
   function snapshotButton(primary) {
     return BOOT.readOnly
       ? h('p', { class: 'muted' }, t('view.emptyCli'))
-      : h('button', { class: 'ui-btn ' + (primary ? 'ui-btn-default' : 'ui-btn-outline'), type: 'button', 'data-focus': 'view-snapshot', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
+      : h('button', { class: 'ui-btn ' + (primary ? 'ui-btn-default' : 'ui-btn-outline'), type: 'button', 'data-focus': 'snapshot', disabled: Boolean(S.busy), onclick: openSnapshot }, icon('camera'), t('act.snapshot'))
   }
   function renderDesk() {
     const box = $('desk')
@@ -738,17 +870,19 @@ const MAIN = String.raw`
     else if (view === 'unreadable') out = failBlock(t('view.unreadableTitle'), [h('p', null, S.state.layoutError || ''), retryButton()])
     else if (view === 'desk-error') out = failBlock(t('view.deskTitle'), [h('p', null, S.state.planError || ''), h('p', null, t('view.deskBody')), retryButton()])
     else {
-      const displays = shownDisplays()
-      out = displays.length
-        ? h('div', { class: 'cards' },
-          newDisplayNotes(),
-          h('div', { class: 'desk-top' }, arrangement(displays), legend()),
-          displayRows(displays).map((row) => {
-            const el = h('div', { class: 'display-row' }, row.map((i) => displayCard(displays[i])))
-            el.style.setProperty('--n', String(row.length))
-            return el
-          }))
-        : note('note', t('desk.noDisplays'))
+      const current = shownDisplays()
+      const labeled = deskLabels(current.concat(S.state.plan?.newDisplays || []))
+      const displays = labeled.slice(0, current.length)
+      const links = new Map()
+      const screens = arrangement(displays)
+      const positions = locationList(displays, links)
+      const compact = screens && !positions
+      out = h('div', { class: 'cards' },
+        newDisplayNotes(labeled.slice(current.length)),
+        screens || positions ? h('div', { class: 'desk-top' }, screens, positions || legend()) : null,
+        displayRows(displays).map((row) => h('div', { class: 'display-row' }, row.map((i) => displayCard(displays[i], links)))),
+        !displays.length ? emptyBlock(t('desk.noDisplays'), t('view.emptyBody'), snapshotButton(true))
+          : compact ? null : legend())
     }
     setKids(box, out)
   }
@@ -761,7 +895,22 @@ const MAIN = String.raw`
     if (dlg.el) return dlg.el
     dlg.el = h('dialog', { class: 'ui-dialog', 'aria-labelledby': 'dlg-title' })
     dlg.el.addEventListener('cancel', (e) => { if (dlg.busy) e.preventDefault() })
-    dlg.el.addEventListener('click', (e) => { if (e.target === dlg.el && !dlg.busy) dlg.el.close() })
+    if (!('closedBy' in dlg.el)) {
+      // On older engines the dialog is also the event target for gaps inside its frame.
+      const outside = (e) => {
+        if (e.target !== dlg.el) return false
+        const r = dlg.el.getBoundingClientRect()
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+      }
+      let backdrop = false
+      dlg.el.addEventListener('pointerdown', (e) => { backdrop = !dlg.busy && outside(e) })
+      dlg.el.addEventListener('pointercancel', () => { backdrop = false })
+      dlg.el.addEventListener('click', (e) => {
+        const dismiss = backdrop && !dlg.busy && outside(e)
+        backdrop = false
+        if (dismiss) dlg.el.close()
+      })
+    }
     dlg.el.addEventListener('close', () => {
       dlg.kind = null
       dlg.seq++
@@ -773,6 +922,7 @@ const MAIN = String.raw`
     return dlg.el
   }
   function dialogFrame(title, body, foot) {
+    dlg.el.setAttribute('closedby', dlg.busy ? 'none' : 'any')
     setKids(dlg.el, [
       h('div', { class: 'ui-dialog-header' }, h('h2', { id: 'dlg-title', class: 'ui-dialog-title' }, title)),
       h('div', { class: 'ui-dialog-body dlg-body' }, body),
@@ -933,7 +1083,7 @@ const MAIN = String.raw`
   // ---------- Apply ----------
   // Apply can take about 30 s; every action button stays disabled until it ends, and the cards then show its result.
   async function runApply() {
-    if (S.busy) return
+    if (S.busy || S.state?.capabilities?.apply === false) return
     S.busy = 'apply'
     renderAll()
     try {
@@ -964,6 +1114,7 @@ const MAIN = String.raw`
       return
     }
     S.loading = true
+    if (!S.state && !S.loadError) renderMeta()
     if (!opts.quiet) renderTop()
     // A failure banner from an earlier load stays on screen until a full render replaces it.
     const hadError = Boolean(S.loadError)
@@ -986,6 +1137,18 @@ const MAIN = String.raw`
       S.loadError = null
       S.loadedAt = Date.now()
       if (opts.clearApplied) S.applied = null
+    } else if (error?.code === 'plugin-disabled' || error?.code === 'config-invalid') {
+      S.state = null
+      S.applied = null
+      S.sig = ''
+      S.loadedAt = 0
+      if (dlg.el) {
+        dlg.seq++
+        dlg.el.close()
+        setKids(dlg.el, null)
+        snap.data = snap.target = fx.data = null
+      }
+      S.loadError = error
     } else if (!opts.quiet || !S.state) S.loadError = error
     S.loading = false
     const next = queued

@@ -16,7 +16,7 @@ export function resolveLang(value: unknown): HostLang {
 }
 
 const en = {
-  'top.tagline': 'Your Desktops and the apps on each.',
+  'top.tagline': 'Mac desktops',
   'top.refresh': 'Refresh',
   'top.loading': 'Loading…',
   'top.refreshing': 'Refreshing…',
@@ -25,12 +25,15 @@ const en = {
   'theme.system': 'Theme: follow system',
   'theme.light': 'Theme: light',
   'theme.dark': 'Theme: dark',
-  'foot.text': 'runs on this Mac; nothing leaves it.',
+  'foot.text': 'Layouts and plugin settings are saved on this Mac.',
 
   'err.noAnswer':
     'deskset did not answer. Check that `deskset ui` (or the page hosting this panel) still runs, then retry.',
   'err.session': 'Could not renew the session. Reload the page.',
   'err.expired': 'The session expired. Reload the page.',
+  'err.panelDisabled': 'The panel is off. Run deskset plugins enable panel and retry.',
+  'err.configInvalid': 'Check the contents and permissions of deskset config.json, then retry.',
+  'err.askChanged': 'The check or AI permission changed. Nothing was sent. Review the refreshed checks.',
   'err.server': 'deskset hit an error: {msg}',
 
   'btn.retry': 'Retry',
@@ -39,6 +42,9 @@ const en = {
   'btn.dismiss': 'Dismiss',
 
   'act.apply': 'Apply',
+  'act.applyExisting': 'Restore apps on existing Desktops only. Desktop syncing is off.',
+  'banner.automationOff':
+    'Automation is off. You can still save a layout. Run deskset plugins enable automation to restore it.',
   'act.applying': 'Applying…',
   'act.applyHint':
     'Adds missing Desktops, opens missing apps and moves misplaced single-window apps. Removes only empty trailing Desktops that are not in use. Never closes apps.',
@@ -50,8 +56,8 @@ const en = {
   'busy.apply':
     'Apply is switching Desktops and opening apps. This can take about 30 seconds; leave the keyboard and mouse alone until it ends.',
 
-  'doc.title': 'Checks',
-  'doc.allOk': 'All checks pass',
+  'doc.title': 'System checks',
+  'doc.allOk': 'All passed',
   'doc.fail.one': '{n} problem',
   'doc.fail.other': '{n} problems',
   'doc.warn.one': '{n} warning',
@@ -59,6 +65,8 @@ const en = {
   'doc.showPassed.one': 'Show {n} passed check',
   'doc.showPassed.other': 'Show {n} passed checks',
   'doc.hidePassed': 'Hide passed checks',
+  'doc.passed': '{n} passed',
+  'doc.noLayout': 'No layout saved at {path} yet.',
   'doc.fixLabel': 'What to do:',
   'doc.failed': 'Could not run the checks: {msg}',
   'doc.askAi': 'Let AI fix it',
@@ -70,7 +78,7 @@ const en = {
   'lvl.warn': 'Warning',
   'lvl.fail': 'Problem',
 
-  'desk.title': 'Desk',
+  'desk.title': 'Desktop layout',
   'desk.connected': 'Connected',
   'desk.notConnected': 'Not connected',
   'desk.newDisplay':
@@ -88,11 +96,16 @@ const en = {
   'desk.empty': 'Nothing placed here',
   'desk.current': 'Current',
   'desk.intro':
-    'Each thumbnail shows the target Desktop. Window sizes and positions are illustrative. The small Dock shows extra apps currently open there. Refreshes every 5 seconds.',
+    'Thumbnails show target Desktops. Window sizes and positions are approximate. Refreshes every 5 seconds.',
+  'desk.locations': 'Current location → Target',
+  'desk.location': '{display} · Desktop {desktop}',
+  'desk.showTarget': 'Show the target window in the preview',
+  'desk.manual': 'Move manually',
+  'desk.to': 'Target',
   'desk.othersTip': 'Extra apps on this Desktop · {apps}',
-  'legend.ok': 'Already on this Desktop',
-  'legend.open': 'Apply opens it',
-  'legend.misplaced': 'Open on another Desktop',
+  'legend.ok': 'In place',
+  'legend.open': 'To open',
+  'legend.misplaced': 'On another Desktop',
   'legend.failed': 'Did not open',
   'legend.others': 'Extra apps on this Desktop',
   'desk.arrangement': 'Arrangement',
@@ -100,15 +113,15 @@ const en = {
   'desk.apps.one': '{n} app',
   'desk.apps.other': '{n} apps',
   'desk.desktopAbsent': 'Missing',
-  'desk.noDisplays': 'The layout lists no Displays. Snapshot to fill it from the current desk.',
+  'desk.noDisplays': 'No Displays in this layout',
   'desk.applied': 'Showing the result from {at} for about 15 seconds. Refresh to compare with the desk now.',
   'desk.notReturned': 'Could not switch every Display back to the Desktop it started on.',
 
   'st.ok': 'In place',
-  'st.open': 'Will open',
-  'st.misplaced': 'On Desktop {desktop} of {display}',
+  'st.open': 'To open',
+  'st.misplaced': 'Now on {display} · Desktop {desktop}',
   'st.misplacedSomewhere': 'On another Desktop',
-  'st.misplacedHere': 'On Desktop {desktop}',
+  'st.misplacedHere': 'Now on Desktop {desktop}',
   'st.displayMissing': 'Display missing',
   'st.desktopMissing': 'Desktop missing',
   'st.needsNewWindow': 'Open another window by hand',
@@ -123,6 +136,7 @@ const en = {
     'Apply leaves this window where it is: its app has other windows, or a Dock assignment of its own. Move it here by hand if you want it here.',
   'stTip.displayMissing': 'Connect this Display, then Apply again.',
   'stTip.desktopMissing': 'Apply adds the missing Desktops in Mission Control.',
+  'stTip.desktopManual': 'Add this Desktop in Mission Control to use it in the layout.',
   'stTip.needsNewWindow':
     "This app's windows are all in use on other Desktops, and Apply cannot make it open one more. Open another window on this Desktop by hand (for example ⌘N).",
   'stTip.opened': 'Apply opened it on this Desktop.',
@@ -147,15 +161,13 @@ const en = {
 
   'view.loadFailed': 'Could not load the desk',
   'view.emptyTitle': 'No layout yet',
-  'view.emptyBody':
-    'deskset does not know your desk yet. Arrange your Desktops and apps the way you want them, then Snapshot saves them as the layout.',
+  'view.emptyBody': 'Arrange your Desktops and apps on this Mac, then save the layout.',
   'view.emptyCli': 'Run deskset snapshot in a terminal to write it.',
   'view.invalidTitle': 'The layout file has problems',
-  'view.invalidBody':
-    'Fix the fields listed in {path}, or Snapshot to rewrite the file from the current desk.',
+  'view.invalidBody': 'Fix the fields listed in {path} or replace the layout with your current desk.',
   'view.unreadableTitle': 'Could not read the layout file',
   'view.deskTitle': 'Could not read the desk',
-  'view.deskBody': 'The checks above say what is missing. Fix that, then Retry.',
+  'view.deskBody': 'Try again. If the problem persists, run deskset doctor for details.',
 
   'snap.title': 'Snapshot',
   'snap.reading': 'Reading the desk…',
@@ -200,7 +212,7 @@ const en = {
 export type MessageKey = keyof typeof en
 
 const zh: Record<MessageKey, string> = {
-  'top.tagline': '每块显示器有几个桌面、每个桌面开哪些应用。',
+  'top.tagline': 'Mac 桌面管理',
   'top.refresh': '刷新',
   'top.loading': '加载中…',
   'top.refreshing': '刷新中…',
@@ -209,11 +221,14 @@ const zh: Record<MessageKey, string> = {
   'theme.system': '主题：跟随系统',
   'theme.light': '主题：浅色',
   'theme.dark': '主题：深色',
-  'foot.text': '只在这台 Mac 上运行，数据不会离开本机。',
+  'foot.text': '布局和插件设置保存在这台 Mac 上。',
 
   'err.noAnswer': 'deskset 没有响应。请确认 `deskset ui`（或挂载此面板的页面）仍在运行，然后重试。',
   'err.session': '无法续期会话，请刷新页面。',
   'err.expired': '会话已过期，请刷新页面。',
+  'err.panelDisabled': '面板已关闭。运行 deskset plugins enable panel 后重试。',
+  'err.configInvalid': '请检查 deskset 的 config.json 内容和文件权限，然后重试。',
+  'err.askChanged': '检查结果或 AI 权限已变化，未发送。请查看刷新后的检查项。',
   'err.server': 'deskset 出错：{msg}',
 
   'btn.retry': '重试',
@@ -222,6 +237,9 @@ const zh: Record<MessageKey, string> = {
   'btn.dismiss': '关闭',
 
   'act.apply': '应用布局',
+  'act.applyExisting': '只在现有桌面恢复应用。不会增删桌面。',
+  'banner.automationOff':
+    '自动化已关闭。仍可记录布局。要重新应用布局，请运行 deskset plugins enable automation。',
   'act.applying': '正在应用…',
   'act.applyHint':
     '补齐桌面，打开缺少的应用。单窗口应用会移到目标桌面。只移除末尾未显示的空桌面。不会关闭应用。',
@@ -232,8 +250,8 @@ const zh: Record<MessageKey, string> = {
   'act.layout': '布局文件：',
   'busy.apply': '正在切换桌面并打开应用，大约需要 30 秒。结束前请不要操作键盘和鼠标。',
 
-  'doc.title': '检查',
-  'doc.allOk': '全部检查通过',
+  'doc.title': '系统检查',
+  'doc.allOk': '全部通过',
   'doc.fail.one': '{n} 个问题',
   'doc.fail.other': '{n} 个问题',
   'doc.warn.one': '{n} 个提醒',
@@ -241,6 +259,8 @@ const zh: Record<MessageKey, string> = {
   'doc.showPassed.one': '显示 {n} 项已通过的检查',
   'doc.showPassed.other': '显示 {n} 项已通过的检查',
   'doc.hidePassed': '隐藏已通过的检查',
+  'doc.passed': '{n} 项已通过',
+  'doc.noLayout': '{path} 尚未保存布局。',
   'doc.fixLabel': '怎么处理：',
   'doc.failed': '无法运行检查：{msg}',
   'doc.askAi': '让 AI 修复',
@@ -252,7 +272,7 @@ const zh: Record<MessageKey, string> = {
   'lvl.warn': '提醒',
   'lvl.fail': '问题',
 
-  'desk.title': '桌面',
+  'desk.title': '桌面布局',
   'desk.connected': '已连接',
   'desk.notConnected': '未连接',
   'desk.newDisplay': '发现新显示器 {name}（{n} 个桌面），还不在布局里。加入之前 Apply 不会动它。',
@@ -268,12 +288,16 @@ const zh: Record<MessageKey, string> = {
   'desk.desktop': '桌面 {n}',
   'desk.empty': '这里没有安排应用',
   'desk.current': '当前',
-  'desk.intro':
-    '缩略图显示应用应该在哪个桌面。窗口大小和左右位置仅作示意。底部小 Dock 显示这里额外开着的应用。每 5 秒刷新。',
+  'desk.intro': '图中为目标桌面，窗口大小和位置仅供参考。每 5 秒刷新。',
+  'desk.locations': '当前位置 → 目标位置',
+  'desk.location': '{display} · 桌面 {desktop}',
+  'desk.showTarget': '在缩略图中查看目标窗口',
+  'desk.manual': '需手动移动',
+  'desk.to': '目标位置',
   'desk.othersTip': '此桌面额外打开的应用 · {apps}',
-  'legend.ok': '已经在这个桌面',
-  'legend.open': '应用布局时会打开',
-  'legend.misplaced': '开在别的桌面',
+  'legend.ok': '已就位',
+  'legend.open': '待打开',
+  'legend.misplaced': '位置不符',
   'legend.failed': '没能打开',
   'legend.others': '此桌面额外打开的应用',
   'desk.arrangement': '屏幕摆放',
@@ -281,15 +305,15 @@ const zh: Record<MessageKey, string> = {
   'desk.apps.one': '{n} 个应用',
   'desk.apps.other': '{n} 个应用',
   'desk.desktopAbsent': '尚未创建',
-  'desk.noDisplays': '布局里没有显示器。点“记录当前桌面”按当前桌面填写。',
+  'desk.noDisplays': '布局里还没有显示器',
   'desk.applied': '{at} 应用布局的结果会保留约 15 秒。点“刷新”可立即对比当前桌面。',
   'desk.notReturned': '没能把每块显示器切回开始时所在的桌面。',
 
   'st.ok': '已就位',
-  'st.open': '将打开',
-  'st.misplaced': '在 {display} 的桌面 {desktop}',
+  'st.open': '待打开',
+  'st.misplaced': '当前在{display} 桌面 {desktop}',
   'st.misplacedSomewhere': '在别的桌面',
-  'st.misplacedHere': '在桌面 {desktop}',
+  'st.misplacedHere': '当前在桌面 {desktop}',
   'st.displayMissing': '显示器未连接',
   'st.desktopMissing': '缺少桌面',
   'st.needsNewWindow': '需手动再开一个窗口',
@@ -304,6 +328,7 @@ const zh: Record<MessageKey, string> = {
     '应用布局不会挪动这个窗口：它的应用还有别的窗口，或在 Dock 里有自己的桌面分配。想放到这里，请手动拖过来。',
   'stTip.displayMissing': '连接这块显示器后再应用布局。',
   'stTip.desktopMissing': '应用布局时会在调度中心补上缺少的桌面。',
+  'stTip.desktopManual': '请先在调度中心手动添加这个桌面。',
   'stTip.needsNewWindow':
     '这个应用的窗口都在别的桌面上用着，应用布局没法让它多开一个；请在这个桌面手动再开一个（例如 ⌘N）。',
   'stTip.opened': '应用布局时已在此桌面打开。',
@@ -328,13 +353,13 @@ const zh: Record<MessageKey, string> = {
 
   'view.loadFailed': '无法加载桌面状态',
   'view.emptyTitle': '还没有布局',
-  'view.emptyBody': 'deskset 还不知道你的桌面。先把桌面和应用摆成想要的样子，再点“记录当前桌面”保存为布局。',
+  'view.emptyBody': '先在这台 Mac 上排好桌面和应用，再保存布局。',
   'view.emptyCli': '在终端运行 deskset snapshot 写入布局。',
   'view.invalidTitle': '布局文件有问题',
-  'view.invalidBody': '修正 {path} 中列出的字段，或点“记录当前桌面”按当前桌面重写。',
+  'view.invalidBody': '请修正 {path} 中列出的字段，或用当前桌面重新记录布局。',
   'view.unreadableTitle': '无法读取布局文件',
   'view.deskTitle': '无法读取桌面',
-  'view.deskBody': '上方的检查会说明缺什么。处理后点“重试”。',
+  'view.deskBody': '请重试。若仍然失败，运行 deskset doctor 查看详情。',
 
   'snap.title': '记录当前桌面',
   'snap.reading': '正在读取桌面…',

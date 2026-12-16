@@ -92,10 +92,8 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
   <div class="top-in">
     <div class="brand">
       <span class="logo" aria-hidden="true">${MARK_SVG}</span>
-      <div>
-        <h1>deskset</h1>
-        <p class="tagline" data-i18n="top.tagline">Your Desktops and the apps on each.</p>
-      </div>
+      <h1>deskset</h1>
+      <p class="tagline" data-i18n="top.tagline">Mac desktops</p>
     </div>
     <div class="top-actions">
       <span id="updated" class="muted small">Loading…</span>
@@ -107,17 +105,31 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
 </header>
 <main class="wrap">
   <div id="banners"></div>
-  <div id="actions" class="actions" hidden></div>
-  <div id="meta" class="meta"></div>
-  <section id="checks" class="panel block" aria-labelledby="h-checks">
-    <div class="section-head"><h2 id="h-checks"><span data-i18n="doc.title">Checks</span><span id="checks-status"></span></h2></div>
-    <div id="findings" class="sk-lines"><span class="ui-skeleton ui-skeleton-line w70" aria-hidden="true"></span><span class="ui-skeleton ui-skeleton-line w50" aria-hidden="true"></span></div>
+  <div class="layout-head">
+    <div>
+      <h2 id="h-desk" data-i18n="desk.title">Desktop layout</h2>
+      <div id="meta" class="meta"></div>
+    </div>
+    <div id="actions" class="actions" hidden></div>
+  </div>
+  <div id="issues"></div>
+  <section id="desk" aria-labelledby="h-desk" aria-busy="true">
+    <div class="cards" aria-hidden="true">
+      <span class="ui-skeleton ui-skeleton-rect sk-overview"></span>
+      <div class="sk-desktops">${SKELETON_CARD.repeat(5)}</div>
+      <span class="ui-skeleton ui-skeleton-line sk-checks"></span>
+    </div>
   </section>
-  <section class="block" aria-labelledby="h-desk">
-    <div class="section-head"><h2 id="h-desk" data-i18n="desk.title">Desk</h2></div>
-    <div id="desk" aria-busy="true"><div class="cards">${SKELETON_CARD.repeat(2)}</div></div>
-  </section>
-  <footer class="foot muted small">deskset <span id="ver"></span> · <span data-i18n="foot.text">runs on this Mac; nothing leaves it.</span></footer>
+  <div id="diagnostics">
+    <section id="checks" class="panel" aria-labelledby="h-checks" hidden>
+      <div class="section-head"><h2 id="h-checks"><span data-i18n="doc.title">Checks</span><span id="checks-status"></span></h2></div>
+      <div id="findings"></div>
+    </section>
+  </div>
+  <footer class="foot muted small">
+    <span id="layout-path"></span>
+    <span>deskset <span id="ver"></span> · <span data-i18n="foot.text">Layouts and plugin settings are saved on this Mac.</span></span>
+  </footer>
 </main>
 <div id="toasts" class="ui-toast-viewport" aria-live="polite" popover="manual"></div>
 <script type="application/json" id="deskset-boot">${boot}</script>

@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { UserError } from '../core/errors.ts'
 import type { DeskState } from '../core/types.ts'
+import { createPlugins } from '../plugins/registry.ts'
 import { fakeClock, win } from '../testing/fake-desk.ts'
+import { lastProfile } from './browser-profiles.ts'
 import { createDeskMover } from './desk-move.ts'
 import { readDesk } from './desk-read.ts'
-import { createDriver, lastProfile, openArgs, safari } from './driver.ts'
+import { createDriver, openArgs, safari } from './driver.ts'
 import { hsError, luaString } from './hammerspoon.ts'
 import { createInstallProbe, install, LABEL, MARKER, uninstall } from './install.ts'
 import { nativeBinary, runFile } from './native.ts'
@@ -310,6 +312,45 @@ describe('install and uninstall', () => {
   const noReload = async () => {}
   const lua = (home: string) => join(home, '.hammerspoon', 'init.lua')
   const agent = (home: string) => join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`)
+
+  it('keeps IPC but skips hotkey and login installation when those plugins are off', async () => {
+    await withHome(async (home) => {
+      const env = { HOME: home }
+      await mkdir(join(agent(home), '..'), { recursive: true })
+      await writeFile(agent(home), 'unrelated login item')
+      const opts = { yes: true, env, reload: noReload, hotkey: false, atLogin: false }
+      const done = await install(opts)
+      assert.equal(done.changes.length, 1)
+      assert.equal(await readFile(agent(home), 'utf8'), 'unrelated login item')
+      const init = await readFile(lua(home), 'utf8')
+      assert.match(init, /hs[.]ipc/)
+      assert.doesNotMatch(init, /hotkey =/)
+      assert.match(init, /atLogin = false/)
+      assert.equal(await createInstallProbe(env, opts).initLua(), 'installed')
+      assert.equal(await createInstallProbe(env).initLua(), 'outdated')
+      assert.equal((await install(opts)).applied, false)
+    })
+  })
+
+  it('only passes absolute XDG directories to login and hotkey processes', async () => {
+    await withHome(async (home) => {
+      const env = {
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, 'a & b'),
+        XDG_CACHE_HOME: 'rel',
+        DESKSET_LAYOUT: 'temporary.json',
+        OTHER: 'PRIVATE_VALUE',
+      }
+      await install({ yes: true, env, reload: noReload })
+      const init = await readFile(lua(home), 'utf8')
+      const plist = await readFile(agent(home), 'utf8')
+      assert.match(init, /XDG_CONFIG_HOME = ".*a & b"/)
+      assert.match(plist, /<key>XDG_CONFIG_HOME<\/key><string>.*a &amp; b/)
+      for (const text of [init, plist])
+        assert.doesNotMatch(text, /PRIVATE_VALUE|XDG_CACHE_HOME|DESKSET_LAYOUT|temporary.json/)
+      assert.equal(await createInstallProbe(env).launchAgent(), 'installed')
+    })
+  })
 
   it('shows the changes without --yes, writes marked files with it, and is then up to date', async () => {
     await withHome(async (home) => {
@@ -748,5 +789,41 @@ describe('LineWorker, DeskMover and batched Mission Control', () => {
       [11, 12, 13],
     )
     assert.ok(luaCalls.some((c) => c.includes('spacesBar("A", "remove", 4, 4)')))
+  })
+})
+
+describe('optional driver providers', () => {
+  it('opens Chromium without reading profile preferences and does not probe disabled direct moves', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'deskset-profile-'))
+    try {
+      const dir = join(home, 'Library', 'Application Support', 'Google', 'Chrome')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'Local State'), JSON.stringify({ profile: { last_used: 'Profile 2' } }))
+      const calls: string[][] = []
+      let probes = 0
+      const driver = createDriver(
+        { HOME: home },
+        {
+          plugins: createPlugins({ 'browser-profiles': false, 'direct-move': false }),
+          openCmd: async (args) => {
+            calls.push(args)
+          },
+          mover: {
+            probe: async () => {
+              probes++
+              return true
+            },
+            move: async () => ({ ok: true }),
+          },
+        },
+      )
+      await driver.open({ app: 'com.google.Chrome' })
+      assert.equal(calls.length, 1)
+      assert.ok(!calls[0]?.some((a) => a.startsWith('--profile-directory=')))
+      assert.equal(await driver.canMoveDirectly!(), false)
+      assert.equal(probes, 0)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })

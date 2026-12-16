@@ -1,7 +1,7 @@
 // CLI tests: in-process with a fake desk and fake probes, plus one real child process for the entry point.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -94,7 +94,7 @@ const layout: Layout = {
 
 async function writeJson(p: string, data: unknown) {
   await mkdir(join(p, '..'), { recursive: true })
-  await writeFile(p, JSON.stringify(data))
+  await writeFile(p, JSON.stringify(data), { mode: 0o600 })
 }
 
 describe('status', () => {
@@ -544,5 +544,216 @@ describe('format', () => {
     ]
     assert.match(deskLines(displays).join('\n'), /Slack open another window by hand/)
     assert.match(planSummary(displays), /1 to open by hand .*⌘N/)
+  })
+})
+
+describe('private plugins', () => {
+  it('lists effective plugins without creating files, keeps preferences across parent changes', async () => {
+    await withHome(async (home) => {
+      const config = join(home, '.config', 'deskset', 'config.json')
+      const list = await deskset(home, ['plugins', '--json'])
+      assert.equal(list.code, 0)
+      assert.equal(list.json.schemaVersion, 1)
+      assert.ok(!list.out.includes(home))
+      await assert.rejects(readFile(config), { code: 'ENOENT' })
+      const off = await deskset(home, ['plugins', 'disable', 'automation', 'window-fit', '--json'])
+      assert.equal(off.code, 0)
+      assert.equal((await stat(config)).mode & 0o777, 0o600)
+      assert.equal((await stat(join(config, '..'))).mode & 0o777, 0o700)
+      const plugins = off.json.plugins as { id: string; enabled: boolean; configured: boolean }[]
+      assert.deepEqual(
+        plugins.filter((p) => p.id === 'direct-move').map((p) => [p.enabled, p.configured]),
+        [[false, true]],
+      )
+      assert.equal((await deskset(home, ['plugins', 'enable', 'automation'])).code, 0)
+      assert.deepEqual(JSON.parse(await readFile(config, 'utf8')), {
+        schemaVersion: 1,
+        plugins: { 'window-fit': false },
+      })
+      const before = await readFile(config, 'utf8')
+      for (const id of ['__proto__', 'toString', 'constructor', './some-file']) {
+        const bad = await deskset(home, ['plugins', 'disable', 'notifications', id, '--json'])
+        assert.equal(bad.code, 2)
+        assert.equal(bad.json.code, 'usage')
+        assert.equal(await readFile(config, 'utf8'), before)
+      }
+    })
+  })
+
+  it('allows status and dry runs while automation is off and refuses real operations before calling the driver', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, layout)
+      await writeJson(join(home, '.config', 'deskset', 'config.json'), {
+        schemaVersion: 1,
+        plugins: { automation: false },
+      })
+      const desk = new FakeDesk(displays())
+      const defaults = fakeDefaults(true)
+      const deps = { driver: desk, run: defaults }
+      for (const args of [['apply'], ['apply', '--at-login'], ['install']]) {
+        const out = await deskset(home, [...args, '--json'], deps)
+        assert.equal(out.json.code, 'plugin-disabled')
+        assert.equal(out.code, 1)
+      }
+      const dry = await deskset(home, ['apply', '--dry-run', '--json'], deps)
+      assert.equal(dry.code, 0)
+      const check = await deskset(home, ['doctor', '--fix', '--yes', '--json'], deps)
+      assert.equal(check.code, 0)
+      assert.ok(
+        !(check.json.findings as { id: string }[]).some((f) => /^(install|hammerspoon|settings)/.test(f.id)),
+      )
+      assert.deepEqual(defaults.calls, [])
+      assert.deepEqual(desk.calls, [])
+    })
+  })
+
+  it('does not read or replace linked preferences', async () => {
+    await withHome(async (home, path) => {
+      await writeJson(path, { schemaVersion: 1, plugins: { panel: false } })
+      const cfg = join(home, '.config', 'deskset', 'config.json')
+      await symlink(path, cfg)
+      for (const args of [['plugins'], ['plugins', 'enable', 'panel']]) {
+        const r = await deskset(home, [...args, '--json'])
+        assert.equal(r.json.code, 'config-invalid')
+      }
+      assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).plugins, { panel: false })
+    })
+  })
+
+  it('refuses shared or multiply linked preferences even when their JSON is valid', async () => {
+    await withHome(async (home) => {
+      const cfg = join(home, '.config', 'deskset', 'config.json')
+      await writeJson(cfg, { schemaVersion: 1, plugins: {} })
+      await chmod(cfg, 0o644)
+      assert.equal((await deskset(home, ['plugins', '--json'])).json.code, 'config-invalid')
+      await chmod(cfg, 0o600)
+      await link(cfg, join(home, 'copy.json'))
+      assert.equal(
+        (await deskset(home, ['plugins', 'disable', 'panel', '--json'])).json.code,
+        'config-invalid',
+      )
+      assert.deepEqual(JSON.parse(await readFile(cfg, 'utf8')).plugins, {})
+    })
+  })
+
+  it('rejects invalid preferences without exposing them or applying a layout', async () => {
+    await withHome(async (home, path) => {
+      const cfg = join(home, '.config', 'deskset', 'config.json')
+      await writeJson(path, layout)
+      const desk = new FakeDesk(displays())
+      for (const value of [
+        { schemaVersion: 2, plugins: {} },
+        { schemaVersion: 1, plugins: { notifications: 'PRIVATE_VALUE' } },
+        { schemaVersion: 1, plugins: { PRIVATE_VALUE: true } },
+        { schemaVersion: 1, plugins: {}, module: 'PRIVATE_VALUE' },
+      ]) {
+        await writeJson(cfg, value)
+        const result = await deskset(home, ['apply', '--json'], { driver: desk })
+        assert.equal(result.json.code, 'config-invalid')
+        assert.ok(!result.out.includes('PRIVATE_VALUE'))
+        assert.deepEqual(desk.calls, [])
+      }
+    })
+  })
+})
+
+describe('plugin integration', () => {
+  it('skips disabled launch sources and still restores on demand, without disabled providers', async () => {
+    await withHome(async (home, path) => {
+      const desk = new FakeDesk(
+        displays().map((d) => ({ ...d, current: 0 })),
+        { directMove: true },
+      )
+      let probes = 0
+      desk.canMoveDirectly = async () => {
+        probes++
+        return true
+      }
+      await writeJson(path, layout)
+      const choice = await deskset(home, [
+        'plugins',
+        'disable',
+        'at-login',
+        'hotkey',
+        'direct-move',
+        'window-fit',
+        'notifications',
+      ])
+      assert.equal(choice.code, 0)
+      for (const origin of ['--hotkey', '--at-login']) {
+        const blocked = await deskset(home, ['apply', origin, '--json'], { driver: desk })
+        assert.equal(blocked.json.code, 'plugin-disabled')
+      }
+      assert.equal(desk.reads, 0)
+      const applied = await deskset(home, ['apply', '--json'], { driver: desk })
+      assert.equal(applied.code, 0)
+      assert.equal(probes, 0)
+      assert.ok(desk.calls.includes(`open ${NOTION}`))
+      assert.ok(desk.calls.some((call) => call.startsWith('step ')))
+      assert.ok(!desk.calls.some((call) => /^(fit |maximize |direct-move )/.test(call)))
+      assert.equal(desk.notifications.length, 0)
+    })
+  })
+
+  it('keeps missing Desktops missing and does not remove extras when syncing is disabled', async () => {
+    await withHome(async (home, path) => {
+      const desk = new FakeDesk([
+        { uuid: 'A', desktops: [{ spaceId: 1, windows: [win(1, SLACK)] }] },
+        {
+          uuid: 'GONE',
+          desktops: [
+            { spaceId: 2, windows: [win(2, SLACK)] },
+            { spaceId: 3, windows: [] },
+          ],
+        },
+      ])
+      await writeJson(path, layout)
+      await deskset(home, ['plugins', 'disable', 'desktop-sync'])
+      const applied = await deskset(home, ['apply', '--json'], { driver: desk })
+      assert.equal(applied.code, 0)
+      assert.match(applied.out, /desktop-missing/)
+      assert.deepEqual(desk.calls, [])
+      assert.equal(desk.displays[1]?.desktops.length, 2)
+    })
+  })
+
+  it('never loads a preference from the layout folder and refuses colliding paths', async () => {
+    await withHome(async (home, path) => {
+      const env = { HOME: home, XDG_CONFIG_HOME: join(home, 'settings'), DESKSET_LAYOUT: path }
+      const other = join(home, '.config', 'deskset', 'config.json')
+      await writeJson(other, { schemaVersion: 1, plugins: { panel: false } })
+      const r = await deskset(home, ['plugins', 'disable', 'notifications', '--json'], { env })
+      assert.equal(r.code, 0)
+      const privateFile = join(env.XDG_CONFIG_HOME, 'deskset', 'config.json')
+      const saved = await readFile(privateFile, 'utf8')
+      assert.deepEqual(JSON.parse(saved), { schemaVersion: 1, plugins: { notifications: false } })
+      assert.deepEqual(JSON.parse(await readFile(other, 'utf8')).plugins, { panel: false })
+      const bad = { ...env, DESKSET_LAYOUT: privateFile }
+      const desk = new FakeDesk(displays())
+      for (const args of [
+        ['plugins', 'enable', 'notifications'],
+        ['snapshot', '--yes'],
+      ]) {
+        const got = await deskset(home, [...args, '--json'], { env: bad, driver: desk })
+        assert.equal(got.json.code, 'config-invalid')
+      }
+      assert.equal(desk.reads, 0)
+      assert.equal(await readFile(privateFile, 'utf8'), saved)
+    })
+  })
+
+  it('preserves private port preferences and rejects malformed configurations before binding', async () => {
+    await withHome(async (home) => {
+      const file = join(home, '.config', 'deskset', 'config.json')
+      await writeJson(file, { schemaVersion: 1, plugins: { panel: false }, panelPort: 48123 })
+      const r = await deskset(home, ['plugins', 'disable', 'hotkey', '--json'])
+      assert.ok(!r.out.includes('48123'))
+      assert.equal(JSON.parse(await readFile(file, 'utf8')).panelPort, 48123)
+      assert.equal((await deskset(home, ['ui'])).code, 1)
+      for (const panelPort of [0, 65536, 1.5, '48123', null]) {
+        await writeJson(file, { schemaVersion: 1, plugins: {}, panelPort })
+        assert.equal((await deskset(home, ['plugins', '--json'])).json.code, 'config-invalid')
+      }
+    })
   })
 })

@@ -1,13 +1,13 @@
 // The real DeskDriver (spec §4, ADR-0006): reads with desk-read (--daemon), moves windows directly with desk-move
 // (--daemon) when available, switches/fills/falls back to Dock Assign To through Hammerspoon, opens with `open`.
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { CHROMIUM, CHROMIUM_DATA } from '../core/browsers.ts'
+import { CHROMIUM } from '../core/browsers.ts'
 import type { Env } from '../core/paths.ts'
 import type { Clock, DeskDriver, DeskState, Placement } from '../core/types.ts'
-import { createDeskMover, type DeskMover } from './desk-move.ts'
+import { createPlugins, type Plugins } from '../plugins/registry.ts'
+import type { DeskMover } from './desk-move.ts'
 import { readDesk } from './desk-read.ts'
 import { hsEval, luaString } from './hammerspoon.ts'
 
@@ -79,26 +79,6 @@ export function assignError(answer: string): string {
   }
 }
 
-/**
- * The profile a Chromium browser used last (`profile.last_used` in its `Local State`), or undefined. Naming it
- * makes `--new-window` open a window even while the browser shows its profile picker, as after a crash.
- */
-export function lastProfile(
-  app: string,
-  home: string,
-  read = (f: string) => readFileSync(f, 'utf8'),
-): string | undefined {
-  const dir = CHROMIUM_DATA[app]
-  if (!dir) return undefined
-  try {
-    const name = JSON.parse(read(join(home, 'Library', 'Application Support', dir, 'Local State')))?.profile
-      ?.last_used
-    return typeof name === 'string' && /^[\w .-]+$/.test(name) ? name : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** The arguments `open` gets for a Placement; `profile` is a Chromium browser's profile directory. */
 export function openArgs(p: Placement, home: string, profile?: string): string[] {
   const path = p.path?.startsWith('~/') ? join(home, p.path.slice(2)) : p.path
@@ -162,6 +142,7 @@ export interface DriverDeps {
   hs?: (lua: string, timeoutS?: number) => Promise<string>
   read?: () => Promise<DeskState>
   mover?: DeskMover
+  plugins?: Plugins
   clock?: Clock
   /** Runs `open <args>`; tests can replace this to avoid launching Mission Control or apps. */
   openCmd?: (args: string[]) => Promise<void>
@@ -171,7 +152,16 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
   const home = env.HOME || homedir()
   const hs = deps.hs ?? ((lua: string, timeoutS?: number) => hsEval(env, lua, timeoutS))
   const read = deps.read ?? (() => readDesk(env))
-  const mover = deps.mover ?? createDeskMover(env)
+  const plugins = deps.plugins ?? createPlugins()
+  let mover = deps.mover
+  async function getMover() {
+    plugins.require('direct-move')
+    if (!mover) {
+      const { createDeskMover } = await plugins.load('direct-move')
+      mover ??= createDeskMover(env)
+    }
+    return mover
+  }
   const clock = deps.clock ?? { now: () => Date.now(), sleep }
   const runOpen = deps.openCmd ?? open
   // WindowServer can list a window before Accessibility can address it. Never repeat an accepted action.
@@ -271,14 +261,18 @@ export function createDriver(env: Env, deps: DriverDeps = {}): DeskDriver {
         await safari(make)
         return
       }
-      await runOpen(openArgs(p, home, lastProfile(p.app, home)))
+      const profile =
+        CHROMIUM.includes(p.app) && plugins.enabled('browser-profiles')
+          ? (await plugins.load('browser-profiles')).lastProfile(p.app, home)
+          : undefined
+      await runOpen(openArgs(p, home, profile))
     },
     maximize: (id) => expectWindow(`return deskset.maximize(${Number(id)})`, 'fill the screen'),
     fitWindow: (id, uuid) =>
       expectWindow(`return deskset.fit(${Number(id)}, ${luaString(uuid)})`, 'fill the screen'),
-    canMoveDirectly: () => mover.probe(),
+    canMoveDirectly: async () => plugins.enabled('direct-move') && (await getMover()).probe(),
     async moveWindowToSpace(windowId, spaceId) {
-      const r = await mover.move(windowId, spaceId)
+      const r = await (await getMover()).move(windowId, spaceId)
       if (r.ok) return
       const err = new Error(
         r.detail ? `direct move failed (${r.reason}: ${r.detail})` : `direct move failed (${r.reason})`,

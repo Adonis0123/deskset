@@ -112,7 +112,12 @@ const FINDINGS: Finding[] = [
  * is another window, answers /api/state with FINDINGS, and returns the "Let AI fix it" buttons and the messages
  * posted to the parent.
  */
-async function runChecks(opts: { ask?: { bridge: 'postMessage' }; framed: boolean; lang?: 'en' | 'zh' }) {
+async function runChecks(opts: {
+  ask?: { bridge: 'postMessage' }
+  framed: boolean
+  lang?: 'en' | 'zh'
+  portalAi?: () => boolean
+}) {
   const html = renderPage({
     basePath: '',
     token: 't',
@@ -173,7 +178,11 @@ async function runChecks(opts: { ask?: { bridge: 'postMessage' }; framed: boolea
     navigator: { language: 'en-US' },
     localStorage: { getItem: () => null, setItem: () => {} },
     location: { reload: () => {} },
-    fetch: async () => ({ ok: true, status: 200, json: async () => state }),
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => (opts.portalAi ? { ...state, capabilities: { portalAi: opts.portalAi() } } : state),
+    }),
     setInterval: () => 0,
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -189,8 +198,8 @@ async function runChecks(opts: { ask?: { bridge: 'postMessage' }; framed: boolea
     rows,
     buttons,
     posted,
-    click: (b: FakeEl) => {
-      for (const fn of b.listeners.click ?? []) fn()
+    click: async (b: FakeEl) => {
+      for (const fn of b.listeners.click ?? []) await fn()
     },
   }
 }
@@ -259,9 +268,20 @@ describe('Let AI fix it buttons', () => {
     assert.equal(alone.rows.length, 3, 'and still lists the issues')
   })
 
+  it('rechecks a stale AI button before disclosing a finding to the embedding page', async () => {
+    let allowed = true
+    const page = await runChecks({ ask: { bridge: 'postMessage' }, framed: true, portalAi: () => allowed })
+    assert.equal(page.buttons.length, 2)
+    allowed = false
+    await page.click(page.buttons[0]!)
+    assert.equal(page.posted.length, 0)
+    const fresh = await runChecks({ ask: { bridge: 'postMessage' }, framed: true, portalAi: () => allowed })
+    assert.equal(fresh.buttons.length, 0)
+  })
+
   it('posts the exact message to the parent with the page origin as the target', async () => {
     const page = await runChecks({ ask: { bridge: 'postMessage' }, framed: true })
-    page.click(page.buttons[0]!)
+    await page.click(page.buttons[0]!)
     assert.equal(page.posted.length, 1)
     assert.equal(page.posted[0]!.targetOrigin, 'https://portal.example.test')
     assert.deepEqual(JSON.parse(JSON.stringify(page.posted[0]!.message)), {
@@ -283,7 +303,7 @@ describe('Let AI fix it buttons', () => {
   it('labels the facts in the page language', async () => {
     const page = await runChecks({ ask: { bridge: 'postMessage' }, framed: true, lang: 'zh' })
     assert.equal(page.buttons[1]!.text(), '让 AI 修复')
-    page.click(page.buttons[1]!)
+    await page.click(page.buttons[1]!)
     const msg = page.posted[0]!.message as { facts: { label: string }[] }
     assert.deepEqual([...msg.facts.map((f) => f.label)], ['检查项', '级别', '问题', '建议的处理'])
   })

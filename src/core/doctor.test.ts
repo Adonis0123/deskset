@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { disableDockSettings, readDockSetting } from '../macos/dock-settings.ts'
 import {
   FakeDesk,
   type FakeDisplay,
@@ -12,7 +13,7 @@ import { waitForReady } from './at-login.ts'
 import { type DoctorInput, fixableFindings, runDoctor } from './doctor.ts'
 import { UserError } from './errors.ts'
 import type { LayoutRead } from './layout.ts'
-import { DOCK_SETTINGS, disableDockSettings, readDockSetting, settingsFixes } from './settings.ts'
+import { DOCK_SETTINGS, settingsFixes } from './settings.ts'
 import type { Layout } from './types.ts'
 
 const layout: Layout = {
@@ -27,6 +28,12 @@ const layout: Layout = {
 const disp = (uuid: string, n: number): FakeDisplay => ({
   uuid,
   desktops: Array.from({ length: n }, (_, i) => ({ spaceId: uuid.charCodeAt(0) * 10 + i, windows: [] })),
+})
+
+it('does not advise enabling login when the login plugin is off', async () => {
+  const report = await runDoctor(input({ atLogin: false, hammerspoon: fakeHammerspoon({ running: false }) }))
+  assert.equal(report.findings.find((f) => f.id === 'hammerspoon.running')?.fix, 'open Hammerspoon')
+  assert.ok(!report.findings.some((f) => f.id === 'install.launch-agent'))
 })
 
 function input(over: Partial<DoctorInput> = {}): DoctorInput {

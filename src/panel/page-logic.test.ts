@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  appHue,
   arrangementMap,
   autoRefresh,
+  deskLabels,
   desktopCount,
   diffKind,
   displayRows,
+  type LogicPlacement,
   mainView,
   pickLang,
   placementDetail,
@@ -20,6 +21,7 @@ import {
   type TileRect,
   tally,
   tileRects,
+  windowLocations,
 } from './page-logic.ts'
 import { LOGIC_FUNCTIONS, PAGE_SCRIPT } from './page-script.ts'
 
@@ -219,11 +221,84 @@ describe('tileRects', () => {
   })
 })
 
-describe('appHue', () => {
-  it('is stable per app and within 0–359', () => {
-    assert.equal(appHue('com.tencent.xinWeChat'), appHue('com.tencent.xinWeChat'))
-    assert.notEqual(appHue('com.tencent.xinWeChat'), appHue('com.electron.lark'))
-    for (const id of ['', 'a', 'com.google.Chrome']) assert.ok(appHue(id) >= 0 && appHue(id) < 360)
+describe('windowLocations', () => {
+  const other = { app: 'notes' }
+  const source = { display: 'A', displayName: 'Monitor', desktop: 2 }
+  const misplaced = { placement: { app: 'notes' }, status: 'misplaced', foundOn: source, movable: true }
+  const desk = (index: number, others: { app: string }[]) => ({ index, others, placements: [] })
+  const plan = (placements: LogicPlacement[]) => [
+    { uuid: 'A', name: 'Monitor', desktops: [desk(1, [{ ...other }]), desk(2, [other, { app: 'mail' }])] },
+    { uuid: 'B', name: 'Monitor', desktops: [{ index: 1, placements }, desk(2, [{ ...other }])] },
+  ]
+
+  it('pairs only the matching app, display UUID and desktop, even with identical display names', () => {
+    const routes = windowLocations(plan([misplaced]))
+    assert.equal(routes.length, 1)
+    assert.equal(routes[0]!.item, misplaced)
+    assert.equal(routes[0]!.other, other)
+    assert.deepEqual(routes[0]!.from, source)
+    assert.deepEqual(routes[0]!.to, { display: 'B', displayName: 'Monitor', desktop: 1 })
+  })
+
+  it('shows known locations without guessing which extra window matches a multi-window app', () => {
+    const [manual, unknownSource, sameScreen] = windowLocations(
+      plan([
+        { ...misplaced, movable: false },
+        { ...misplaced, foundOn: { ...source, display: 'C' } },
+        { ...misplaced, placement: { app: 'files' }, foundOn: { ...source, display: 'B' } },
+      ]),
+    )
+    assert.equal(manual!.other, undefined)
+    assert.equal(unknownSource!.other, undefined)
+    assert.equal(sameScreen!.other, undefined)
+    assert.equal(sameScreen!.from.display, sameScreen!.to.display)
+  })
+
+  it('excludes missing desktops, successful moves and windows without an observed source', () => {
+    const results = [
+      { ...misplaced, status: 'desktop-missing' },
+      { ...misplaced, status: 'moved' },
+      { placement: { app: 'notes' }, status: 'misplaced' },
+    ]
+    assert.deepEqual(windowLocations(plan(results)), [])
+  })
+
+  it('keeps different slots for repeated placements without window ids', () => {
+    const item = { ...misplaced, movable: false }
+    const routes = windowLocations(plan([item, { ...item, status: 'ok' }, { ...item }]))
+    assert.deepEqual(
+      routes.map((row) => row.slot),
+      [0, 2],
+    )
+  })
+})
+
+describe('deskLabels', () => {
+  it('numbers only duplicate names, including new displays, without changing the plan', () => {
+    const foundOn = { display: 'B', displayName: 'Live name', desktop: 1 }
+    const item = { placement: { app: 'notes' }, status: 'misplaced', foundOn }
+    const screens = [
+      { uuid: 'A', name: 'Studio', desktops: [{ index: 1, placements: [item] }] },
+      { uuid: 'B', name: 'Studio', desktops: [] },
+      { uuid: 'C', name: 'Laptop', desktops: [] },
+      { uuid: 'D', name: 'Studio' },
+    ]
+    const labeled = deskLabels(screens)
+    assert.deepEqual(
+      labeled.map((d) => d.name),
+      ['#1 Studio', '#2 Studio', 'Laptop', '#3 Studio'],
+    )
+    const origin = labeled[0]!.desktops?.[0]?.placements[0]?.foundOn
+    assert.deepEqual(origin, { ...foundOn, displayName: '#2 Studio' })
+    assert.equal(screens[0]!.name, 'Studio')
+    assert.equal(foundOn.displayName, 'Live name')
+  })
+
+  it('leaves a source outside the known displays intact', () => {
+    const foundOn = { display: 'X', displayName: 'Other screen', desktop: 1 }
+    const item = { placement: { app: 'notes' }, status: 'misplaced', foundOn }
+    const [screen] = deskLabels([{ uuid: 'A', name: 'Studio', desktops: [{ index: 1, placements: [item] }] }])
+    assert.deepEqual(screen!.desktops?.[0]?.placements[0]?.foundOn, foundOn)
   })
 })
 

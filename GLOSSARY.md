@@ -9,7 +9,7 @@ One physical screen attached to the Mac, such as the built-in screen or an exter
 _Avoid_: screen, monitor
 
 **New Display**:
-A Display that is connected now but not yet in the Layout. It is known by the name macOS gives it, such as "Office Monitor".
+A Display that is connected now but not yet in the Layout. It is known by the name macOS gives it, such as "External Display".
 _Avoid_: unknown display, extra display
 
 **Desktop**:
@@ -38,8 +38,15 @@ _Avoid_: capture, export, save
 A window that matches a Placement but sits on another Desktop. Apply moves it when its app has only this one window (ADR-0002); otherwise it reports it and leaves it where it is.
 _Avoid_: stray window, wrong window
 
+## Plugins
+
+**Plugin**
+An optional built-in capability selected by ID. Its effective state combines its own preference
+with the parent plugin's state. Preferences live in the current user's configuration directory.
+Disabling a plugin never changes a saved Layout (ADR-0007).
+
 ## Panel
 
 **AI Task**:
-A task the Panel hands to the Local Tools Portal, which starts the person's own AI coding CLI on it with the deskset Skill. The Panel offers one, *Let AI fix it*, next to each Doctor Finding that Fix settings cannot fix, and only inside a Portal that asked for it (ADR-0004).
+A task the Panel hands to the Local Tools Portal, which starts the person's own AI coding CLI on it with the deskset Skill. The Panel offers one, *Let AI fix it*, next to each Doctor Finding that Fix settings cannot fix, and only inside a Portal that asked for it while the portal-ai plugin is enabled (ADR-0004, ADR-0007).
 _Avoid_: Ask AI, AI chat, assistant

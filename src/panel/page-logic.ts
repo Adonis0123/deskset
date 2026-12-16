@@ -34,6 +34,57 @@ export function placementName(p: { app: string; name?: string }): string {
   return parts[parts.length - 1] || p.app
 }
 
+interface LocationDesktop {
+  index: number
+  placements: LogicPlacement[]
+  others?: { app: string }[]
+}
+
+/** The layout can give a screen a different name from the live one in foundOn. Use the same label for both. */
+export function deskLabels(displays: { uuid: string; name: string; desktops?: LocationDesktop[] }[]) {
+  const counts = new Map<string, number>()
+  const labels = new Map<string, string>()
+  const seen = new Map<string, number>()
+  for (const { name } of displays) counts.set(name, (counts.get(name) ?? 0) + 1)
+  for (const { name, uuid } of displays) {
+    const n = (seen.get(name) ?? 0) + 1
+    seen.set(name, n)
+    labels.set(uuid, counts.get(name)! > 1 ? `#${n} ${name}` : name)
+  }
+  return displays.map((display) => ({
+    ...display,
+    name: labels.get(display.uuid)!,
+    desktops: display.desktops?.map((desk) => ({
+      ...desk,
+      placements: desk.placements.map((item) => {
+        const from = item.foundOn
+        const displayName = from && labels.get(from.display)
+        return from && displayName ? { ...item, foundOn: { ...from, displayName } } : item
+      }),
+    })),
+  }))
+}
+
+/** A Dock entry represents an app, not a particular window. Only a single-window match is unambiguous. */
+export function windowLocations(displays: { uuid: string; name: string; desktops: LocationDesktop[] }[]) {
+  const screens = new Map(displays.map((d) => [d.uuid, d]))
+  const locations = []
+  for (const d of displays) {
+    for (const desk of d.desktops) {
+      for (const [slot, item] of desk.placements.entries()) {
+        const from = item.foundOn
+        if (item.status !== 'misplaced' || !from) continue
+        const to = { display: d.uuid, displayName: d.name, desktop: desk.index }
+        const source =
+          item.movable && screens.get(from.display)?.desktops.find((s) => s.index === from.desktop)
+        const other = source ? source.others?.find((app) => app.app === item.placement.app) : undefined
+        locations.push({ item, from, to, other, slot })
+      }
+    }
+  }
+  return locations
+}
+
 /** A second line for a Placement: the URL's host and path, or the file it opens; empty for a plain app. */
 export function placementDetail(p: { url?: string; path?: string }): string {
   if (p.url) {
@@ -239,13 +290,6 @@ export function tileRects(n: number, reserveBottom = 0): TileRect[] {
     out.push(rect(left + c * (w + gap), top + row * (h + gap), w, h))
   }
   return out
-}
-
-/** A stable hue (0–359) for an app, used for the letter tile when its icon is not available. */
-export function appHue(app: string): number {
-  let hash = 0
-  for (let i = 0; i < app.length; i++) hash = (hash * 31 + app.charCodeAt(i)) >>> 0
-  return hash % 360
 }
 
 /** A Display's place in the arrangement, as Plan reports it: global points, y going down. */

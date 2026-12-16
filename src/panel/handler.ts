@@ -11,10 +11,10 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type DoctorReport, fixableFindings } from '../core/doctor.ts'
 import { UserError } from '../core/errors.ts'
+import { BUNDLE_ID } from '../core/icon-id.ts'
 import { tildify } from '../core/paths.ts'
 import { settingsFixes } from '../core/settings.ts'
 import type { ApplyResult, Finding, Plan } from '../core/types.ts'
-import { BUNDLE_ID } from '../macos/app-icon.ts'
 import type { Runtime, SnapshotPlan } from '../runtime.ts'
 import { FAVICON_SVG, ICON_SVG } from './brand-mark.ts'
 import { type HostLang, resolveLang } from './i18n.ts'
@@ -54,7 +54,7 @@ export interface PanelHandlerOptions {
   runtime: Runtime | (() => Runtime | Promise<Runtime>)
   /** Mount point such as `/desk`; empty or `/` for the root. */
   basePath?: string
-  /** Accepted `Host` header values, for example `127.0.0.1:43121`. */
+  /** Accepted `Host` header values, including the actual port. */
   allowedHosts: string[]
   /** Hides the write buttons and rejects every POST (Apply, Snapshot, Fix settings and their previews) with 403. */
   readOnly?: boolean
@@ -109,6 +109,8 @@ export interface PanelState {
   build: string
   readOnly: boolean
   generatedAt: string
+  /** UI capabilities only. Personal file paths and the configuration itself stay on the server. */
+  capabilities?: { apply: boolean; syncDesktops: boolean; appIcons: boolean; portalAi: boolean }
   /** The layout file, with HOME shown as `~`. */
   layoutPath: string
   layout: 'ok' | 'missing' | 'invalid' | 'unreadable'
@@ -370,10 +372,17 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const homes = new Set([homedir()])
   const hideHomes = (s: string) =>
     [...homes].sort((a, b) => b.length - a.length).reduce((out, home) => tildify(out, home), s)
-  const getRuntime = async (): Promise<Runtime> => {
+  const getRuntime = async () => {
     const rt = typeof runtime === 'function' ? await runtime() : runtime
     homes.add(rt.paths.home)
-    return rt
+    const plugins = await rt.plugins?.()
+    if (plugins && !plugins.enabled('panel'))
+      throw new HttpError(
+        403,
+        'Panel disabled. Run `deskset plugins enable panel` and reload the page.',
+        'plugin-disabled',
+      )
+    return { rt, plugins }
   }
 
   // The two steps every layout change takes: a preview, then a confirm that writes only the change it previewed.
@@ -384,7 +393,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     const confirm = optBool(body, 'confirm')
     const expected = optStrings(body, 'changes')
     const expectedSignature = optString(body, 'signature')
-    const rt = await getRuntime()
+    const { rt } = await getRuntime()
     const p = await planFor(rt)
     const signature = layoutSignature(p.layout)
     const view = (written: boolean): SnapshotResponse => ({
@@ -422,7 +431,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
   const routes: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
     // `deskset apply`
     '/api/apply': async (): Promise<ApplyResponse> => {
-      const rt = await getRuntime()
+      const { rt } = await getRuntime()
       const run = await rt.apply()
       return { layoutPath: tildify(run.layoutPath, rt.paths.home), result: run.result }
     },
@@ -443,7 +452,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
     '/api/doctor/fix': async (body): Promise<FixResponse> => {
       const confirm = optBool(body, 'confirm')
       const expected = optStrings(body, 'expected')
-      const rt = await getRuntime()
+      const { rt } = await getRuntime()
       let report = await rt.doctor()
       const fixes = fixableFindings(report)
       const { ids, change } = settingsFixes(fixes)
@@ -554,7 +563,20 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           return true
         }
         if (sub === '/api/state') {
-          send(res, 200, head ? {} : await buildState(await getRuntime(), { version, readOnly }))
+          if (head) {
+            send(res, 200, {})
+            return true
+          }
+          const { rt, plugins } = await getRuntime()
+          const state = await buildState(rt, { version, readOnly })
+          if (plugins)
+            state.capabilities = {
+              apply: !readOnly && plugins.enabled('automation'),
+              syncDesktops: plugins.enabled('desktop-sync'),
+              appIcons: plugins.enabled('app-icons'),
+              portalAi: !!ask && plugins.enabled('portal-ai'),
+            }
+          send(res, 200, state)
           return true
         }
         // App icons for the Desk view: /api/icon/<bundle id>.png.
@@ -569,7 +591,7 @@ export function createPanelHandler(opts: PanelHandlerOptions): PanelHandler {
           res.end()
           return true
         }
-        const png = await (await getRuntime()).appIcon(bundleId)
+        const png = await (await getRuntime()).rt.appIcon(bundleId)
         if (!png) throw new HttpError(404, 'no app with that bundle id')
         // The browser asks again each time and gets 304 while the icon is the same, so an updated app shows its
         // new icon at once.

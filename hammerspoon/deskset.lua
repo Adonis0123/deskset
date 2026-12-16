@@ -2,7 +2,7 @@
 -- Work that makes macOS switch Desktops runs on the next run-loop turn, so `hs -c` never waits on an animation
 -- (a blocking call there hangs the IPC). Reading the desk is not done here: on macOS 27 Hammerspoon cannot see
 -- windows on other Desktops, so the CLI reads them with native/desk-read.swift.
-local M = { version = 3 }
+local M = { version = 4 }
 
 local home, restoreTimer
 
@@ -267,11 +267,11 @@ end
 
 -- Called from the init.lua `deskset install` writes. `opts.node` and `opts.cli` are absolute paths recorded at
 -- install time; Hammerspoon's own PATH is too short to find them.
-function M.start(opts)
+function M.start(opts, reloading)
   M.opts = opts
-  if not hs.autoLaunch() then hs.autoLaunch(true) end
+  if not reloading and opts.atLogin ~= false and not hs.autoLaunch() then hs.autoLaunch(true) end
   if M.hotkey then M.hotkey:delete() end
-  M.hotkey = hs.hotkey.bind(opts.hotkey.mods, opts.hotkey.key, M.apply)
+  M.hotkey = opts.hotkey and hs.hotkey.bind(opts.hotkey.mods, opts.hotkey.key, M.apply) or nil
 end
 
 -- What the hotkey notifies after `deskset apply --json` exits, or nil for nothing. Apply posts its own summary
@@ -288,8 +288,8 @@ function M.applyFailure(code, stdout, stderr)
     if out.result ~= nil then return nil end
   end
   local first
-  for line in (stderr or ""):gmatch("[^\r\n]+") do
-    line = line:gsub("^%s+", ""):gsub("%s+$", "")
+  for raw in (stderr or ""):gmatch("[^\r\n]+") do
+    local line = raw:gsub("^%s+", ""):gsub("%s+$", "")
     -- Skip blank lines and the source excerpt Node prints above an uncaught error.
     if line ~= "" and line ~= "^" and not line:match("^file://") and not line:match("^node:") then
       if line:match("^deskset") or line:match("^%w*Error[:%s]") then return line end
@@ -307,7 +307,15 @@ function M.apply()
   M.task = hs.task.new(M.opts.node, function(code, stdout, stderr)
     local failure = M.applyFailure(code, stdout, stderr)
     if failure then M.notify("deskset apply failed", failure:sub(1, 200)) end
-  end, { M.opts.cli, "apply", "--json" })
+  end, { M.opts.cli, "apply", "--hotkey", "--json" })
+  if M.opts.env then
+    local env = M.task:environment()
+    for k, v in pairs(M.opts.env) do env[k] = v end
+    if not M.task:setEnvironment(env) then
+      M.notify("deskset", "Cannot use the configured directories. Check deskset install.")
+      return
+    end
+  end
   M.task:start()
 end
 
