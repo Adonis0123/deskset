@@ -167,7 +167,7 @@ code { font-family: var(--mono); font-size: 12px; }
 /* On ultrawide screens the percentage reserved by tileRects can be shorter than the 22px Dock. */
 .thumb:has(.dock) .wins { bottom: max(0px, 32px - 24%); }
 .win { position: absolute; display: flex; flex-direction: column; overflow: hidden; container-type: size; border-radius: var(--radius-lg); border: 1px solid transparent; background: var(--card); box-shadow: 0 2px 6px color-mix(in srgb, var(--overlay) 28%, transparent); cursor: default; }
-.win-body { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 4px 6px; text-align: center; }
+.win-body { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 4px 5px; text-align: center; }
 .win-icon { flex: none; width: clamp(18px, 48cqmin, 64px); height: clamp(18px, 48cqmin, 64px); object-fit: contain; filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--overlay) 45%, transparent)); user-select: none; }
 .win-icon.glyph { display: grid; place-items: center; overflow: hidden; border-radius: 24%; background: var(--accent); color: var(--accent-foreground); font-weight: 600; font-size: clamp(11px, 18cqmin, 20px); line-height: 1; }
 .win-name, .win-detail { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
@@ -192,16 +192,37 @@ code { font-family: var(--mono); font-size: 12px; }
 .win.lvl-fail .win-state { background: var(--danger-soft); color: var(--danger-text); }
 .win.lvl-muted { opacity: .75; border-color: var(--border); box-shadow: none; }
 @container (max-height: 135px) { .win-detail { display: none; } }
+@container (max-width: 124px) {
+  .win-body { padding: 3px 3px; gap: 2px; }
+  .win-name { font-size: 11px; font-weight: 500; }
+}
 @container (min-height: 84px) and (max-height: 115px) {
   .win-body { gap: 2px; }
   .win-body:has(.win-state) .win-icon { width: min(48cqmin, 100cqh - 60px); height: min(48cqmin, 100cqh - 60px); }
 }
 @container (max-height: 84px) or (max-width: 90px) { .win-state { display: none; } }
-@container (max-height: 56px) or (max-width: 64px) { .win-name { display: none; } }
-@container (max-height: 40px) or (max-width: 44px) {
-  .win-body { padding: 0; }
+@container (max-height: 60px) and (min-width: 56px) {
+  .win-body { padding: 2px 3px; gap: 1px; }
+  .win-icon { width: clamp(14px, 38cqh, 20px); height: clamp(14px, 38cqh, 20px); }
+  .win-icon.glyph { font-size: clamp(9px, 22cqh, 12px); }
+  .win-name { font-size: 11px; font-weight: 500; line-height: 1.15; }
+  .win-badge { width: 12px; height: 12px; top: 2px; right: 2px; }
+  .win-badge svg { width: 8px; height: 8px; }
+}
+@container (max-height: 36px) and (min-width: 56px) {
+  .win-body { flex-direction: row; gap: 4px; padding: 1px 15px 1px 4px; text-align: left; }
+  .win-icon { width: clamp(12px, 60cqh, 16px); height: clamp(12px, 60cqh, 16px); }
+  .win-icon.glyph { font-size: 10px; }
+  .win-name { min-width: 0; font-size: 11px; font-weight: 500; line-height: 1.2; }
+  .win-badge { width: 11px; height: 11px; top: 2px; right: 2px; }
+  .win-badge svg { width: 7px; height: 7px; }
+}
+@container (max-height: 24px) or (max-width: 55px) {
+  .win-name { display: none; }
+  .win-body { flex-direction: column; padding: 0; }
   .win-icon { width: min(24px, 75cqmin); height: min(24px, 75cqmin); }
   .win-badge { width: 11px; height: 11px; top: 1px; right: 1px; }
+  .win-badge svg { width: 7px; height: 7px; }
 }
 .thumb-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 12px; text-align: center; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
 .thumb-missing { box-shadow: none; outline: 1.5px dashed var(--warning); outline-offset: -1.5px; }
@@ -322,6 +343,7 @@ code { font-family: var(--mono); font-size: 12px; }
   .space-info { gap: 4px; }
   .space-cap { gap: 6px; }
   .space-cap .faint, .win-name, .win-state, .win-detail { display: none; }
+  .win-body { flex-direction: column; padding: 2px; }
   .space-apps { display: block; overflow-wrap: anywhere; color: var(--muted-foreground); font-size: 13px; }
   .space-notes { margin: 0; }
   .space-notes .origin b { display: block; color: var(--foreground); font-weight: 500; font-size: 13px; }

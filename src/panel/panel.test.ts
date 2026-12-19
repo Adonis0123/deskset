@@ -976,7 +976,9 @@ describe('panel server', () => {
           assert.match(srv.url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
           assert.notEqual(srv.url, `http://127.0.0.1:${busyPort}/`)
           assert.ok(logs.some((l) => l.includes('is busy')))
-          assert.match(await (await fetch(srv.url)).text(), /<title>deskset<\/title>/)
+          const html = await (await fetch(srv.url)).text()
+          assert.match(html, /<title>Deskset<\/title>/)
+          assert.match(html, /<h1>Deskset<\/h1>/)
           const s = (await (await fetch(`${srv.url}api/state`)).json()) as PanelState
           assert.equal(s.layout, 'ok')
           const port = Number(new URL(srv.url).port)

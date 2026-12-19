@@ -689,7 +689,7 @@ const MAIN = String.raw`
     const name = placementName(r.placement)
     // The server's error already says what to do; the generic tip is only for statuses without one.
     const tip = [name + ' · ' + tm(chip), r.error || windowTip(chip.tip)].filter(Boolean).join('\n')
-    const showState = chip.level !== 'ok' && r.status !== 'misplaced'
+    const showState = chip.level !== 'ok'
     const el = h('li', { class: 'win lvl-' + chip.level, title: tip, 'aria-label': tip, 'data-app': r.placement.app },
       h('span', { class: 'win-body' },
         appTile(r.placement.app, name, 'win-icon'),

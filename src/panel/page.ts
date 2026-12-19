@@ -83,7 +83,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="${scheme}">
 <meta name="referrer" content="no-referrer">
-<title>deskset</title>
+<title>Deskset</title>
 <link rel="icon" type="image/svg+xml" href="${attr(opts.basePath)}/favicon.svg?v=${ICON_VERSION}">
 <style${nonce}>${pageStyles(theme)}</style>
 </head>
@@ -92,7 +92,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
   <div class="top-in">
     <div class="brand">
       <span class="logo" aria-hidden="true">${MARK_SVG}</span>
-      <h1>deskset</h1>
+      <h1>Deskset</h1>
       <p class="tagline" data-i18n="top.tagline">Mac desktops</p>
     </div>
     <div class="top-actions">
@@ -128,7 +128,7 @@ export function renderPage(opts: PageOptions, buildId?: string): string {
   </div>
   <footer class="foot muted small">
     <span id="layout-path"></span>
-    <span>deskset <span id="ver"></span> · <span data-i18n="foot.text">Layouts and plugin settings are saved on this Mac.</span></span>
+    <span>Deskset <span id="ver"></span> · <span data-i18n="foot.text">Layouts and plugin settings are saved on this Mac.</span></span>
   </footer>
 </main>
 <div id="toasts" class="ui-toast-viewport" aria-live="polite" popover="manual"></div>

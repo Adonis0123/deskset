@@ -260,11 +260,11 @@ export interface TileRect {
  * keeps room for the Dock. A sketch only: deskset does not know or set real window frames.
  */
 export function tileRects(n: number, reserveBottom = 0): TileRect[] {
-  const left = 4
+  const left = 3
   const top = 13
-  const width = 92
+  const width = 94
   const height = 82 - reserveBottom
-  const gap = 2.5
+  const gap = 2
   const r = (v: number) => Math.round(v * 100) / 100
   const rect = (x: number, y: number, w: number, h: number) => ({ x: r(x), y: r(y), w: r(w), h: r(h) })
   if (n <= 0) return []
