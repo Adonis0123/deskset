@@ -16,7 +16,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** How long one Ctrl+←/→ may take before `step` gives up (the slide animation is about half a second). */
 const STEP_TIMEOUT_MS = 2000
 
-/** How often to poll while waiting for a Ctrl+←/→ slide to register (backed by ~5 ms daemon desk-read). */
+/** How often to poll while waiting for a Ctrl+←/→ slide to register (backed by ~10 ms daemon desk-read). */
 const STEP_POLL_MS = 25
 
 /** How long the Dock may take to move a window after it was assigned (ADR-0002). */

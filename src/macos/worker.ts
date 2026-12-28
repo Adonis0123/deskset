@@ -1,5 +1,6 @@
 // Persistent line-oriented daemon client for native helpers (ADR-0006): keeps one `--daemon` process warm across
-// repeated calls (cutting ~45 ms Cocoa/Swift startup to ~1-3 ms) while never keeping Node alive after CLI work ends.
+// repeated calls (~10 ms per desk read instead of ~65 ms with a new process) while never keeping Node alive after
+// CLI work ends.
 import { type ChildProcess, spawn } from 'node:child_process'
 
 const MAX_LINE_BYTES = 16 * 1024 * 1024

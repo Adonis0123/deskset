@@ -1,5 +1,6 @@
 // Reads the desk with native/desk-read.swift (reused via `--daemon`, ADR-0006). Reading needs no permission, so
 // it works the same from the CLI, the hotkey and a Portal.
+import { deskWindows, type RawDeskState } from '../core/desk-windows.ts'
 import { UserError } from '../core/errors.ts'
 import type { Env } from '../core/paths.ts'
 import type { DeskState } from '../core/types.ts'
@@ -59,5 +60,5 @@ export async function readDesk(env: Env, deps: ReadDeskDeps = {}): Promise<DeskS
   }
   if (!state || typeof state !== 'object' || !Array.isArray((state as DeskState).displays))
     throw failed('desk-read printed JSON without a `displays` list')
-  return state as DeskState
+  return deskWindows(state as RawDeskState)
 }

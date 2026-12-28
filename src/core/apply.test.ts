@@ -126,6 +126,22 @@ describe('apply', () => {
     assert.deepEqual(desk.calls, [`open ${SLACK}`])
   })
 
+  it('counts a window that took the place of a splash or login window, but not for a URL', async () => {
+    const desk = new FakeDesk([disp('A', 2, 0)], { directMove: true })
+    const fit = desk.fitWindow!
+    desk.fitWindow = async (id, uuid) => {
+      await fit(id, uuid)
+      desk.displays[0]!.desktops[0]!.windows = [win(77, SLACK)]
+    }
+    const settle = async (placement: Placement) => {
+      desk.displays[0]!.desktops[0]!.windows = []
+      const result = await apply(layout({ A: [[placement], []] }), desk, { clock: fakeClock() })
+      return placementsOf(result.displays)[0]!
+    }
+    assert.deepEqual(await settle({ app: SLACK }), { placement: { app: SLACK }, status: 'ok', windowId: 77 })
+    assert.equal((await settle({ app: SLACK, url: 'https://x.example/' })).status, 'failed')
+  })
+
   it('recognizes another window restored on its own Desktop without opening twice or resizing it', async () => {
     const desk = new FakeDesk([disp('A', 2, 0)], { directMove: true })
     const open = desk.open.bind(desk)

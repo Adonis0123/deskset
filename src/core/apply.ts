@@ -932,6 +932,10 @@ function settlePlacement(
   if (p.status === 'moved' || p.status === 'opened' || (p.status === 'ok' && now.status === 'open')) {
     if (now.status === 'ok' && p.windowId === now.windowId) return { ...p, status: p.status }
     const foundOn = windowLocation(last, p.windowId!, p.placement.app)
+    // A splash or login window closes once the app's own window is there. The Placement is filled, but whether by
+    // this launch is not known, so it is `ok`; a window for a URL or path cannot be stood in for.
+    if (now.status === 'ok' && !foundOn && !p.placement.url && !p.placement.path)
+      return { ...now, status: 'ok' }
     const where = foundOn ? ` (now on ${foundOn.displayName} Desktop ${foundOn.desktop})` : ''
     return {
       ...p,

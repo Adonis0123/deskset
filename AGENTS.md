@@ -26,6 +26,7 @@ src/
 │                 snapshot.ts DeskState → Layout, merge per Display (ADR-0005) and diff · apply.ts orchestration over DeskDriver
 │                 at-login.ts waits for Hammerspoon and Displays · doctor.ts Findings · settings.ts Mission Control settings
 │                 browsers.ts which Placements always get a new window
+│                 desk-windows.ts which windows desk-read lists count as windows of a Desktop (ADR-0008)
 │                 exec.ts the real CommandRunner · fs-safe.ts atomic writes · errors.ts UserError
 │                 lock.ts one Apply at a time across processes (`apply-running`)
 ├── macos/        real DeskDriver: desk-read.ts (runs native/desk-read.swift, supports --daemon), desk-move.ts
@@ -38,7 +39,7 @@ src/
 └── runtime.ts    createRuntime(deps): the service layer the CLI and the Panel share
 hammerspoon/      deskset.lua: atomic operations only (one Ctrl+fn+←/→, point at a Display, fill screen, Dock Assign To,
                   Mission Control batch add/remove Desktop, notify, hotkey)
-native/           desk-read.swift: prints every Display, Desktop and window as JSON (--daemon supported);
+native/           desk-read.swift: prints every Display, Desktop and window with raw facts as JSON (--daemon supported);
                   desk-move.m: moves a window directly to a Space via SkyLight bridged operation (--daemon supported);
                   app-icon.swift: an app's icon as PNG (--daemon supported); each compiled on first use
 skills/deskset/   Agent Skill shipped in the package

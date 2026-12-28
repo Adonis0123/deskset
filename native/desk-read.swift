@@ -4,7 +4,7 @@
 // Reading needs no Accessibility permission. Window titles are empty unless the calling process has
 // Screen Recording permission; deskset does not rely on them.
 // CGSCopyManagedDisplaySpaces, CGSCopySpacesForWindows and CGSWindowIsOrderedIn are private but read-only, and
-// still work on macOS 27.
+// still work on macOS 27. Which windows count is decided in src/core/desk-windows.ts; this only reports facts.
 import Cocoa
 
 typealias CGSConnection = Int32
@@ -14,6 +14,55 @@ typealias CGSConnection = Int32
 @_silgen_name("CGSWindowIsOrderedIn") func CGSWindowIsOrderedIn(_ cid: CGSConnection, _ wid: Int32, _ out: UnsafeMutablePointer<Bool>) -> Int32
 
 let cid = _CGSDefaultConnection()
+
+// SkyLight's window query (ADR-0008). Looked up at run time, so a macOS without it only loses `facts`.
+struct WindowQuery {
+  typealias Query = @convention(c) (CGSConnection, CFArray, Int32) -> Unmanaged<CFTypeRef>?
+  typealias Copy = @convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?
+  typealias Advance = @convention(c) (CFTypeRef) -> Bool
+  typealias Get32 = @convention(c) (CFTypeRef) -> UInt32
+  typealias Get64 = @convention(c) (CFTypeRef) -> UInt64
+  let query: Query, copy: Copy, advance: Advance, id: Get32, parent: Get32, tags: Get64, attributes: Get64
+
+  init?() {
+    guard let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+      let query = dlsym(lib, "SLSWindowQueryWindows"),
+      let copy = dlsym(lib, "SLSWindowQueryResultCopyWindows"),
+      let advance = dlsym(lib, "SLSWindowIteratorAdvance"),
+      let id = dlsym(lib, "SLSWindowIteratorGetWindowID"),
+      let parent = dlsym(lib, "SLSWindowIteratorGetParentID"),
+      let tags = dlsym(lib, "SLSWindowIteratorGetTags"),
+      let attributes = dlsym(lib, "SLSWindowIteratorGetAttributes")
+    else { return nil }
+    self.query = unsafeBitCast(query, to: Query.self)
+    self.copy = unsafeBitCast(copy, to: Copy.self)
+    self.advance = unsafeBitCast(advance, to: Advance.self)
+    self.id = unsafeBitCast(id, to: Get32.self)
+    self.parent = unsafeBitCast(parent, to: Get32.self)
+    self.tags = unsafeBitCast(tags, to: Get64.self)
+    self.attributes = unsafeBitCast(attributes, to: Get64.self)
+  }
+
+  func facts(_ ids: [Int]) -> [Int: (json: [String: Any], orderedIn: Bool)] {
+    guard !ids.isEmpty, let result = query(cid, ids as CFArray, Int32(ids.count))?.takeRetainedValue(),
+      let windows = copy(result)?.takeRetainedValue()
+    else { return [:] }
+    var facts: [Int: (json: [String: Any], orderedIn: Bool)] = [:]
+    while advance(windows) {
+      let t = tags(windows)
+      // Bits measured in docs/verification/2026-12-28-window-facts.md: document, minimized, app hidden.
+      facts[Int(id(windows))] = (
+        [
+          "parent": Int(parent(windows)), "document": t & 0x1 != 0,
+          "putAway": t & (0x1000_0000_0000_0000 | 0x80_0000_0000) != 0,
+        ], attributes(windows) & 0x2 != 0
+      )
+    }
+    return facts
+  }
+}
+
+let windowQuery = WindowQuery()
 
 // A Display's UUID, or nil when it was unplugged while this runs; such a Display is left out.
 func displayUUID(_ number: CGDirectDisplayID) -> String? {
@@ -83,7 +132,8 @@ func readDeskJSON(pumpRunLoop: Bool) -> Data {
 
   // Every window on each Desktop, grouped by space id.
   var bySpace: [Int: [Found]] = [:]
-  var all: [Found] = []
+  // Shown on no Desktop, so in a full-screen Space.
+  var elsewhere: [Found] = []
   // Only look up owners that survive the window filters. A per-pid lookup can return nil for a running
   // app, so fall back to the workspace list at most once per read. Pids can be reused between reads.
   var owners: [Int32: (bundle: String, name: String)] = [:]
@@ -116,45 +166,35 @@ func readDeskJSON(pumpRunLoop: Bool) -> Data {
     let found = Found(
       id: id, bundle: bundle, name: appName,
       title: window[kCGWindowName as String] as? String ?? "", rect: rect, orderedIn: orderedIn)
-    all.append(found)
-    for space in CGSCopySpacesForWindows(cid, 7, [id] as CFArray) as? [Int] ?? [] where spaceOwner[space] != nil {
-      bySpace[space, default: []].append(found)
-    }
+    let spaces = (CGSCopySpacesForWindows(cid, 7, [id] as CFArray) as? [Int] ?? []).filter { spaceOwner[$0] != nil }
+    for space in spaces { bySpace[space, default: []].append(found) }
+    if spaces.isEmpty && orderedIn { elsewhere.append(found) }
   }
 
-  // Popups that live in separate windows: a window with 80% or more of its area inside a larger window of the same
-  // app on the same Desktop is not counted. The rule is needed for browsers (Chrome keeps address-bar suggestions
-  // and side panels as such windows, which would otherwise read as extra browser windows), and it applies to every
-  // app, because a real window of the same app lying almost entirely inside another on one Desktop is rare and
-  // counting it is the worse mistake: a Placement would look satisfied by a popup.
-  // A hidden popup can stay on the Desktop its window was on after that window went to another Desktop, so a window
-  // that is not ordered in is compared with the app's ordered-in windows on every Desktop (frames are global, so
-  // only Desktops of the same Display can contain it). A minimized window lying inside another is then not counted
-  // either, and Apply opens the app again, which shows it.
-  func isPopup(_ w: Found, among list: [Found]) -> Bool {
-    let area = w.rect.width * w.rect.height
-    let candidates = w.orderedIn ? list : list + all.filter { $0.orderedIn }
-    return candidates.contains { other in
-      guard other.id != w.id, other.bundle == w.bundle,
-        other.rect.width * other.rect.height > area
-      else { return false }
-      let overlap = other.rect.intersection(w.rect)
-      return !overlap.isNull && overlap.width * overlap.height >= 0.8 * area
-    }
+  let facts = windowQuery?.facts(Array(Set(bySpace.values.flatMap { $0.map(\.id) }))) ?? [:]
+  func json(_ w: Found) -> [String: Any] {
+    // Shown in either answer counts as shown: a window restored between the two calls would otherwise read as
+    // neither shown nor minimized, which is what a closed one looks like.
+    var out: [String: Any] = [
+      "id": w.id, "app": w.bundle, "appName": w.name, "title": w.title,
+      "orderedIn": w.orderedIn || facts[w.id]?.orderedIn == true,
+      "frame": [
+        "x": Int(w.rect.minX), "y": Int(w.rect.minY), "width": Int(w.rect.width), "height": Int(w.rect.height),
+      ],
+    ]
+    if let f = facts[w.id] { out["facts"] = f.json }
+    return out
   }
-
   for (space, list) in bySpace {
     guard let owner = spaceOwner[space],
       let d = displays.firstIndex(where: { ($0["uuid"] as? String) == owner.display })
     else { continue }
     var desktops = displays[d]["desktops"] as! [[String: Any]]
-    desktops[owner.index]["windows"] = list.filter { !isPopup($0, among: list) }.map {
-      ["id": $0.id, "app": $0.bundle, "appName": $0.name, "title": $0.title] as [String: Any]
-    }
+    desktops[owner.index]["windows"] = list.map(json)
     displays[d]["desktops"] = desktops
   }
 
-  return try! JSONSerialization.data(withJSONObject: ["displays": displays], options: [.sortedKeys])
+  return try! JSONSerialization.data(withJSONObject: ["displays": displays, "elsewhere": elsewhere.map(json)], options: [.sortedKeys])
 }
 
 let newline = Data([0x0A])
