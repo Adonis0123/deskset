@@ -2,7 +2,7 @@
 -- Work that makes macOS switch Desktops runs on the next run-loop turn, so `hs -c` never waits on an animation
 -- (a blocking call there hangs the IPC). Reading the desk is not done here: on macOS 27 Hammerspoon cannot see
 -- windows on other Desktops, so the CLI reads them with native/desk-read.swift.
-local M = { version = 4 }
+local M = { version = 5 }
 
 local home, restoreTimer
 
@@ -50,9 +50,23 @@ function M.step(uuid, direction)
   return "ok"
 end
 
+-- The window `id`, asking only the app that owns it. hs.window.get asks every running app in turn: about 50 ms, and
+-- with one app busy starting up it takes over a second and can miss a window that is on screen (ADR-0009).
 -- Only windows on the current Desktops are visible to Accessibility, which is where Apply just opened them.
+local function windowFor(id)
+  for _, info in ipairs(hs.window.list(true) or {}) do
+    if info.kCGWindowNumber == id then
+      local app = hs.application.applicationForPID(info.kCGWindowOwnerPID)
+      for _, w in ipairs(app and app:allWindows() or {}) do
+        if w:id() == id then return w end
+      end
+      return nil
+    end
+  end
+end
+
 function M.maximize(id)
-  local w = hs.window.get(id)
+  local w = windowFor(id)
   if not w then return "no-window" end
   w:maximize(0)
   return "ok"
@@ -223,7 +237,7 @@ end
 -- Moves a window Apply just opened to the Desktop the Display `uuid` shows now. The window must be on a Desktop
 -- shown now (Accessibility sees no other), which is where a browser puts a new window on the wrong Display.
 function M.toScreen(id, uuid)
-  local w = hs.window.get(id)
+  local w = windowFor(id)
   if not w then return "no-window" end
   local s = screenFor(uuid)
   if not s then return "no-display" end
@@ -234,7 +248,7 @@ end
 -- After a Dock assignment the app can still report coordinates on the old Display. Keep its window size even
 -- when it is larger than the destination, leaving the title bar accessible.
 function M.position(id, uuid)
-  local w = hs.window.get(id)
+  local w = windowFor(id)
   if not w then return "no-window" end
   local s = screenFor(uuid)
   if not s then return "no-display" end
@@ -248,7 +262,7 @@ end
 
 -- Only for a newly opened window on a single-Placement Desktop.
 function M.fit(id, uuid)
-  local w = hs.window.get(id)
+  local w = windowFor(id)
   if not w then return "no-window" end
   local s = screenFor(uuid)
   if not s then return "no-display" end

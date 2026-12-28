@@ -40,3 +40,14 @@ After the change the counted windows equalled Accessibility's unattached standar
 ## Timing
 
 Old and new reader run alternately, 40 cold starts and 150 daemon reads each, median: 61.5 → 61.8 ms cold, 11.1 → 12.0 ms warm; no real difference. The query itself takes 0.2–0.3 ms for 65 windows. In a new process almost all of the time is connecting to WindowServer (20–30 ms), the first `NSScreen` lookup (13–16 ms) and the window list (15 ms).
+
+## Finding one window in Hammerspoon (ADR-0009)
+
+A test app showed a window and then kept its main thread busy for 5 s. Both versions of `deskset.lua` positioned that window in turn:
+
+| | `hs.window.get` | Through the owner |
+| --- | --- | --- |
+| No app busy, lookup only | 47–49 ms | 1 ms, plus about 5 ms for the pid |
+| App busy, answering | 808 and 2479 ms, `ok` | 6 and 5 ms, `ok` |
+| App busy, not answering | 1568 ms, `no-window` | 1508 ms, `no-window` |
+| No such window, another app busy | 1561–1696 ms | 3 ms |
