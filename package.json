@@ -1,6 +1,6 @@
 {
   "name": "deskset",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Rebuild your macOS desk: how many Desktops each Display has and which apps open on which Desktop.",
   "type": "module",

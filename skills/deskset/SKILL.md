@@ -2,7 +2,7 @@
 name: deskset
 description: "Check or rebuild macOS Mission Control Desktops and app placements via deskset CLI --json. Triggers: 排列桌面、打开常用窗口到对应屏幕."
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
 disable-model-invocation: true
 ---
 
